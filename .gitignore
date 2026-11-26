@@ -1,0 +1,23 @@
+# pixi environments
+.pixi/*
+!.pixi/config.toml
+
+# ROS 2 / colcon build output
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Editor / OS
+.vscode/
+.DS_Store
+
+# Upstream Elephant Robotics code is fetched with `vcs import` (see mycobot.repos)
+src/mycobot_ros2/
+
+# Hardware calibration belongs to one physical arm; keep it out of git
+hardware.yaml

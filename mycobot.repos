@@ -1,0 +1,5 @@
+repositories:
+  mycobot_ros2:
+    type: git
+    url: https://github.com/elephantrobotics/mycobot_ros2.git
+    version: 25bec49559ba119395f4d335d3da230bdad494d8

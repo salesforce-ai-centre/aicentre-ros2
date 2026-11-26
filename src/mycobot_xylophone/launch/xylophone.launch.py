@@ -1,0 +1,31 @@
+import os
+
+from ament_index_python import get_package_share_path
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import Command, LaunchConfiguration
+
+
+def generate_launch_description():
+    model = os.path.join(get_package_share_path('mycobot_description'),
+                         'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf')
+    rviz = os.path.join(get_package_share_path('mycobot_xylophone'), 'config/xylophone.rviz')
+    args = [DeclareLaunchArgument('song', default_value='twinkle',
+                                  description='twinkle | ode_to_joy | mary_lamb | path/to.mid'),
+            DeclareLaunchArgument('bpm', default_value='90.0'),
+            DeclareLaunchArgument('audio', default_value='true')]
+    return LaunchDescription(args + [
+        Node(package='robot_state_publisher', executable='robot_state_publisher',
+             parameters=[{'robot_description': ParameterValue(
+                 Command(['xacro ', model]), value_type=str)}]),
+        Node(package='mycobot_xylophone', executable='xylophone_robot', output='screen',
+             parameters=[{'song': LaunchConfiguration('song'),
+                          'bpm': ParameterValue(LaunchConfiguration('bpm'), value_type=float)}]),
+        Node(package='mycobot_xylophone', executable='xylophone_audio', output='screen',
+             parameters=[{'enabled': ParameterValue(LaunchConfiguration('audio'),
+                                                    value_type=bool)}]),
+        Node(package='rviz2', executable='rviz2', arguments=['-d', rviz]),
+    ])

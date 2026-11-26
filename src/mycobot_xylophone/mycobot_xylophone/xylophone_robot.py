@@ -1,0 +1,119 @@
+"""Xylophone-playing myCobot 320 Pi simulation (RViz).
+
+Plays a built-in song or a MIDI file on a row of bars. Each mallet contact is
+published on `xylophone/strike` (MIDI note) for the audio node to sound.
+"""
+import colorsys
+import os
+import time
+
+import rclpy
+from ament_index_python import get_package_share_path
+from rclpy.node import Node
+from sensor_msgs.msg import JointState
+from std_msgs.msg import ColorRGBA, Int32
+from visualization_msgs.msg import Marker, MarkerArray
+
+from mycobot_xylophone import xylophone_logic as xl
+
+URDF = 'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf'
+RATE = 50.0
+FLASH = 0.25  # seconds a bar stays lit after a hit
+
+
+def _rgba(rgb, a=1.0):
+    return ColorRGBA(r=float(rgb[0]), g=float(rgb[1]), b=float(rgb[2]), a=float(a))
+
+
+class XylophoneRobot(Node):
+    def __init__(self):
+        super().__init__('xylophone_robot')
+        song = self.declare_parameter('song', 'twinkle').value
+        bpm = self.declare_parameter('bpm', 90.0).value
+        transpose = self.declare_parameter('transpose', 0).value
+        self.loop = self.declare_parameter('loop', True).value
+        vmax = self.declare_parameter('max_joint_vel', 4.0).value
+        count_in = self.declare_parameter('count_in', 1.5).value
+
+        notes = (xl.load_midi(song) if song.endswith(('.mid', '.midi'))
+                 else xl.builtin_song(song))
+        notes, warns = xl.fit_to_range(notes, transpose)
+        urdf = os.path.join(get_package_share_path('mycobot_description'), URDF)
+        self.perf = xl.Performer(urdf)
+        _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in)
+        for w in warns + more:
+            self.get_logger().warn(w)
+        self.song = os.path.basename(song)
+        self.joint_pub = self.create_publisher(JointState, 'joint_states', 10)
+        self.marker_pub = self.create_publisher(MarkerArray, 'xylophone_markers', 10)
+        self.strike_pub = self.create_publisher(Int32, 'xylophone/strike', 10)
+        self.last_hit = {}
+        self._restart()
+        self.create_timer(1.0 / RATE, self._tick)
+        self.get_logger().info(f'Playing {self.song} ({len(notes)} notes)')
+
+    def _restart(self):
+        self.start, self.next_ev = time.monotonic() + 1.0, 0
+
+    def _tick(self):
+        t = time.monotonic() - self.start
+        if t > self.perf.duration + 1.0:
+            if self.loop:
+                self._restart()
+            t = 0.0 if self.loop else self.perf.duration
+        q = self.perf.q_at(t)
+        while self.next_ev < len(self.perf.events) and self.perf.events[self.next_ev][0] <= t:
+            note = self.perf.events[self.next_ev][1]
+            self.strike_pub.publish(Int32(data=note))
+            self.last_hit[note] = time.monotonic()
+            self.next_ev += 1
+        msg = JointState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.name = self.perf.arm.names
+        msg.position = [float(v) for v in q]
+        self.joint_pub.publish(msg)
+        self._publish_markers(self.perf.arm.fk(q)[:3, 3])
+
+    def _marker(self, mid, ns, mtype, xyz, scale, rgb, a=1.0):
+        m = Marker()
+        m.header.frame_id, m.ns, m.id, m.type = 'base', ns, mid, mtype
+        m.action = Marker.ADD
+        m.pose.position.x, m.pose.position.y, m.pose.position.z = map(float, xyz)
+        m.pose.orientation.w = 1.0
+        m.scale.x, m.scale.y, m.scale.z = map(float, scale)
+        m.color = _rgba(rgb, a)
+        return m
+
+    def _publish_markers(self, tip):
+        arr, now = MarkerArray(), time.monotonic()
+        for i, n in enumerate(xl.BARS):
+            x, y = xl.bar_xy(n)
+            lit = max(0.0, 1.0 - (now - self.last_hit.get(n, -9)) / FLASH)
+            hue = 0.75 * i / (len(xl.BARS) - 1)
+            rgb = colorsys.hsv_to_rgb(hue, 0.75 - 0.5 * lit, 0.7 + 0.3 * lit)
+            L = xl.bar_length(n)
+            arr.markers.append(self._marker(
+                i, 'bars', Marker.CUBE, (x, y, xl.BAR_TOP_Z - 0.003),
+                (L, xl.PITCH * 0.85, 0.006), rgb))
+            t = self._marker(i, 'labels', Marker.TEXT_VIEW_FACING,
+                             (x - L / 2 - 0.012, y, xl.BAR_TOP_Z), (0, 0, 0.008), (1, 1, 1))
+            t.text = xl.note_name(n)
+            arr.markers.append(t)
+        arr.markers.append(self._marker(0, 'tip', Marker.SPHERE, tip, (0.01,) * 3,
+                                        (0.1, 0.9, 0.3), 0.8))
+        t = self._marker(0, 'status', Marker.TEXT_VIEW_FACING, (xl.ROW_X, 0.0, 0.17),
+                         (0, 0, 0.02), (1, 1, 1))
+        t.text = f'Playing: {self.song}'
+        arr.markers.append(t)
+        self.marker_pub.publish(arr)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = XylophoneRobot()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    node.destroy_node()
+    rclpy.try_shutdown()
