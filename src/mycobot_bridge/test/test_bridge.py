@@ -1,0 +1,95 @@
+import math
+import os
+
+import numpy as np
+import pytest
+
+from mycobot_bridge import bridge_probe, calibrate
+from mycobot_bridge.arm_io import FakeArm
+from mycobot_bridge.safety import SafetyFilter
+from mycobot_core import hardware
+
+URDF = os.path.join(os.path.dirname(__file__), '..', '..', 'mycobot_ros2',
+                    'mycobot_description', 'urdf', 'mycobot_320_pi_2022',
+                    'mycobot_320_pi_2022.urdf')
+LO, HI = [-2.0] * 6, [2.0] * 6
+
+
+def test_target_is_clamped_to_limits():
+    f = SafetyFilter(LO, HI, max_vel=100, margin=0.1)
+    f.sync(np.zeros(6))
+    assert np.allclose(f.step([5, -5, 0, 0, 0, 0], 1.0), [1.9, -1.9, 0, 0, 0, 0])
+
+
+def test_soft_start_never_jumps_and_keeps_a_straight_path():
+    f = SafetyFilter(LO, HI, max_vel=0.5)
+    f.sync(np.zeros(6))
+    target = np.array([1.0, 0.5, 0, 0, 0, 0])
+    prev = np.zeros(6)
+    for _ in range(40):
+        cur = f.step(target, 0.1)
+        assert np.max(np.abs(cur - prev)) <= 0.5 * 0.1 + 1e-9
+        assert abs(cur[1] / max(cur[0], 1e-9) - 0.5) < 1e-6 or cur[0] == 0
+        prev = cur
+    assert f.at_target(target)
+
+
+def test_estop_freezes_and_release_needs_resync():
+    f = SafetyFilter(LO, HI, max_vel=1.0)
+    f.sync(np.zeros(6))
+    f.step([1, 0, 0, 0, 0, 0], 0.1)
+    held = f.pos.copy()
+    f.estop()
+    assert np.allclose(f.step([-1, 0, 0, 0, 0, 0], 0.1), held)
+    f.release()
+    assert not f.synced
+    with pytest.raises(RuntimeError):
+        f.step([0] * 6, 0.1)
+
+
+def test_fake_arm_lag_and_stop():
+    now = [0.0]
+    arm = FakeArm(tau=0.5, clock=lambda: now[0])
+    arm.send_angles([10, 0, 0, 0, 0, 0], 25)
+    now[0] = 0.5
+    assert arm.get_angles()[0] == pytest.approx(10 * (1 - math.exp(-1)), rel=1e-6)
+    arm.stop()
+    held = arm.get_angles()[0]
+    now[0] = 5.0
+    assert arm.get_angles()[0] == pytest.approx(held)
+
+
+def test_probe_analysis_recovers_ratio_and_lag():
+    f, ratio, lag = 0.5, 0.6, 0.15
+    t = np.arange(0, 10, 0.1)
+    cmd = 3 * np.sin(2 * np.pi * f * t) + 1
+    act = 3 * ratio * np.sin(2 * np.pi * f * (t - lag)) + 1
+    r, ell = bridge_probe.analyze(t, cmd, act, f)
+    assert r == pytest.approx(ratio, abs=1e-6) and ell == pytest.approx(lag, abs=1e-6)
+
+
+def test_probe_skips_sweeps_faster_than_max_velocity():
+    arm = FakeArm()
+    out = bridge_probe.run(arm, 0, 10.0, [5.0], 0.3, 20, 25, 1.0, sleep=lambda s: None)
+    assert out[0][1] is None and not arm.sent[:-1]
+
+
+def test_hardware_round_trip(tmp_path):
+    p = tmp_path / 'hw.yaml'
+    assert hardware.load(p) == {}
+    hardware.update('xylophone', {'keys': 15}, p)
+    hardware.update('xylophone', {'mallet_length': 0.06}, p)
+    hardware.update('whiteboard', {'pen_length': 0.1}, p)
+    assert hardware.load(p) == {'xylophone': {'keys': 15, 'mallet_length': 0.06},
+                                'whiteboard': {'pen_length': 0.1}}
+
+
+def test_calibrate_xylophone_dry_run(tmp_path, monkeypatch):
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    monkeypatch.setattr('builtins.input', lambda *_: '')
+    out = tmp_path / 'hw.yaml'
+    calibrate.main(['xylophone', '--dry-run', '--urdf', URDF, '--out', str(out),
+                    '--mallet', '0.06'])
+    x = hardware.load(out)['xylophone']
+    assert x['keys'] == 15 and x['mallet_length'] == 0.06 and len(x['first']) == 3

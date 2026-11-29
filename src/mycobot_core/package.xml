@@ -8,6 +8,7 @@
   <license>TODO: License declaration</license>
 
   <depend>python3-numpy</depend>
+  <depend>python3-yaml</depend>
 
   <test_depend>python3-pytest</test_depend>
 
