@@ -12,11 +12,12 @@ class DrawPlanner:
         self.lift, self.press = lift, press
         seed = np.array([0.0, -0.8, -1.8, 1.0, 1.57, 0.0])
         self.p = board.to_base(0, 0, lift)
-        q, ok = arm.ik(board.to_base(0, 0, 0), seed)  # surface first: most constrained
+        q, ok = arm.ik(board.to_base(0, 0, 0), seed, tries=300)  # surface first: most constrained
         if ok:
             self.q, ok = arm.ik(self.p, q)
         if not ok:
-            raise RuntimeError('board centre unreachable; check board placement')
+            raise RuntimeError('no arm pose found for the board centre; the board (or pen length) '
+                               'may be out of reach')
         self.keys = [(0.0, self.q, False)]  # (time, joints, pen_down)
         self.skipped = 0
 

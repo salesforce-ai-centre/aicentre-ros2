@@ -37,9 +37,15 @@ class WhiteboardRobot(Node):
         self.text_height = self.declare_parameter('text_height', 0.018).value
         self.draw_speed = self.declare_parameter('draw_speed', 0.03).value
         self.loop = self.declare_parameter('loop', False).value
-        self.board = Board.preset(name)
+        pen = self.declare_parameter('pen_length', -1.0).value  # -1 = from calibration/default
+        if name == 'calibrated':
+            self.board, cal_pen = Board.from_hardware()
+            pen = pen if pen > 0 else (cal_pen or PEN_LENGTH)
+        else:
+            self.board = Board.preset(name)
+            pen = pen if pen > 0 else PEN_LENGTH
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
-        self.arm = Arm(urdf, (0, 0, PEN_LENGTH), tool_dir=self.board.tool_dir)
+        self.arm = Arm(urdf, (0, 0, pen), tool_dir=self.board.tool_dir)
         self.get_logger().info(
             f'{name} board: {100 * self.board.reachable_fraction(self.arm):.0f}% reachable')
 

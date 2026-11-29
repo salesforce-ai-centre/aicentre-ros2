@@ -70,3 +70,45 @@ def test_planner_stays_on_board(name):
         assert abs(n) < 1e-3                          # on the surface
         assert np.degrees(np.arccos(np.clip(T[:3, 2] @ b.tool_dir, -1, 1))) < 3
     assert not p.pen_at(0.0) and not p.pen_at(p.duration + 1)
+
+
+@pytest.mark.parametrize('name', ['flat', 'upright'])
+def test_three_point_calibration_recovers_the_board(name):
+    b = Board.preset(name)
+    w, h = b.width / 2, b.height / 2
+    c = Board.from_three_points(b.to_base(-w, -h), b.to_base(w, -h), b.to_base(-w, h))
+    assert np.allclose(c.origin, b.origin) and np.allclose(c.normal, b.normal)
+    assert np.allclose(c.x_axis, b.x_axis) and c.width == pytest.approx(b.width)
+
+
+def test_three_point_calibration_rejects_corners_labelled_from_behind():
+    b = Board.preset('upright')
+    w, h = b.width / 2, b.height / 2
+    with pytest.raises(ValueError):
+        Board.from_three_points(b.to_base(-w, -h), b.to_base(-w, h), b.to_base(w, -h))
+
+
+def test_board_from_hardware():
+    b = Board.preset('flat')
+    w, h = b.width / 2, b.height / 2
+    cfg = {'whiteboard': {'p0': b.to_base(-w, -h).tolist(), 'px': b.to_base(w, -h).tolist(),
+                          'py': b.to_base(-w, h).tolist(), 'pen_length': 0.12}}
+    board, pen = Board.from_hardware(cfg)
+    assert pen == 0.12 and np.allclose(board.origin, b.origin)
+    with pytest.raises(RuntimeError):
+        Board.from_hardware({})
+
+
+@pytest.mark.parametrize('pen', [0.09, 0.11, 0.12])
+def test_calibrated_upright_board_plans_for_realistic_pen_lengths(pen):
+    """Rounded calibration coordinates and an off-nominal pen must still start up."""
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    b = Board.preset('upright')
+    w, h = b.width / 2, b.height / 2
+    r = lambda p: np.round(p, 4)  # noqa: E731  (what hardware.yaml stores)
+    cal, _ = Board.from_hardware({'whiteboard': {
+        'p0': r(b.to_base(-w, -h)).tolist(), 'px': r(b.to_base(w, -h)).tolist(),
+        'py': r(b.to_base(-w, h)).tolist()}})
+    p = DrawPlanner(Arm(URDF, (0, 0, pen), tool_dir=cal.tool_dir), cal)
+    assert p.plan(content.make_strokes('text:HI', cal)) == 0

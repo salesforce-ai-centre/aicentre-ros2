@@ -1,9 +1,11 @@
 """ROS-free xylophone logic: instrument layout, songs and arm motion scheduling."""
 import bisect
+import math
 import re
 
 import numpy as np
 
+from mycobot_core import hardware
 from mycobot_core.kinematics import Arm
 
 LOWEST, HIGHEST = 84, 108           # MIDI range of the bars (C6..C8)
@@ -41,6 +43,46 @@ def bar_xy(midi):
 def bar_length(midi):
     """Bars taper like a real glockenspiel (m)."""
     return 0.075 - 0.045 * BARS.index(midi) / (len(BARS) - 1)
+
+
+class Instrument:
+    """Where the keys are: evenly spaced on a straight line from the lowest to highest key.
+
+    `first` and `last` are the mallet-tip positions (base frame, m) touching the centre of the
+    lowest and highest key. The defaults describe the simulated xylophone.
+    """
+
+    def __init__(self, first=None, last=None, mallet=TOOL_OFFSET[2], overtravel=OVERTRAVEL):
+        half = (len(BARS) - 1) / 2 * PITCH
+        self.first = np.array((ROW_X, half, BAR_TOP_Z) if first is None else first, float)
+        self.last = np.array((ROW_X, -half, BAR_TOP_Z) if last is None else last, float)
+        self.mallet, self.overtravel = float(mallet), float(overtravel)
+
+    @property
+    def pitch(self):
+        return float(np.linalg.norm(self.last - self.first)) / (len(BARS) - 1)
+
+    @property
+    def yaw(self):
+        """Rotation about z that lays a bar's long axis across the row."""
+        d = self.last - self.first
+        return math.atan2(d[1], d[0]) + math.pi / 2
+
+    def pos(self, midi):
+        return self.first + (self.last - self.first) * BARS.index(midi) / (len(BARS) - 1)
+
+    @classmethod
+    def from_hardware(cls, hw=None):
+        cfg = (hardware.load() if hw is None else hw).get('xylophone')
+        if not cfg:
+            raise RuntimeError('no xylophone calibration; run `ros2 run mycobot_bridge '
+                               'calibrate xylophone` first')
+        if cfg.get('keys', len(BARS)) != len(BARS):
+            raise ValueError(f"calibrated for {cfg['keys']} keys but the songs map onto "
+                             f'{len(BARS)} (two diatonic octaves, C to C)')
+        # touch the key surface, no extra depth, until you decide the mallet can take more
+        return cls(cfg['first'], cfg['last'], cfg.get('mallet_length', TOOL_OFFSET[2]),
+                   cfg.get('strike_depth', 0.0))
 
 
 # ----------------------------------------------------------------- songs
@@ -167,8 +209,9 @@ def _smooth(x):
 class Performer:
     """Builds a timed joint trajectory (keyframes) that strikes a note list."""
 
-    def __init__(self, urdf_path):
-        self.arm = Arm(urdf_path, TOOL_OFFSET)
+    def __init__(self, urdf_path, instrument=None):
+        self.inst = instrument or Instrument()
+        self.arm = Arm(urdf_path, (0.0, 0.0, self.inst.mallet))
         seed = np.array([0.0, -0.8, -1.8, 1.0, 1.57, 0.0])
         self.hover, self.strike = {}, {}
         mid = len(BARS) // 2
@@ -178,9 +221,9 @@ class Performer:
             n = BARS[i]
             nb = [m for m in self.hover if abs(BARS.index(m) - i) == 1]
             s = self.hover[nb[0]] if nb else seed
-            x, y = bar_xy(n)
-            qh, ok1 = self.arm.ik((x, y, BAR_TOP_Z + HOVER_CLEAR), s)
-            qs, ok2 = self.arm.ik((x, y, BAR_TOP_Z - OVERTRAVEL), qh)
+            x, y, z = self.inst.pos(n)
+            qh, ok1 = self.arm.ik((x, y, z + HOVER_CLEAR), s, tries=300)
+            qs, ok2 = self.arm.ik((x, y, z - self.inst.overtravel), qh)
             if not (ok1 and ok2):
                 raise RuntimeError(f'bar {note_name(n)} unreachable')
             self.hover[n], self.strike[n] = qh, qs

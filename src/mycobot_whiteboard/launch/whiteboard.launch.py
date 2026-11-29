@@ -14,7 +14,8 @@ def generate_launch_description():
                          'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf')
     share = get_package_share_directory('mycobot_whiteboard')
     rviz = os.path.join(share, 'config/whiteboard.rviz')
-    args = [DeclareLaunchArgument('board', default_value='flat', description='flat | upright'),
+    args = [DeclareLaunchArgument('board', default_value='flat',
+                                  description='flat | upright | calibrated'),
             DeclareLaunchArgument('text', default_value=''),
             DeclareLaunchArgument('diagram', default_value='',
                                   description='Mermaid-style text (; = newline) or .mmd file'),

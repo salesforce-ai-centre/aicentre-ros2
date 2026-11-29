@@ -4,6 +4,7 @@ Plays a built-in song or a MIDI file on a row of bars. Each mallet contact is
 published on `xylophone/strike` (MIDI note) for the audio node to sound.
 """
 import colorsys
+import math
 import os
 import time
 
@@ -50,7 +51,12 @@ class XylophoneRobot(Node):
         # an explicit transpose means the user is choosing the key themselves
         notes, warns = xl.fit_to_range(notes, transpose, auto_key and not transpose)
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
-        self.perf = xl.Performer(urdf)
+        overtravel = self.declare_parameter('overtravel', -1.0).value  # m, -1 = default
+        inst = xl.Instrument.from_hardware() if self.declare_parameter(
+            'calibrated', False).value else xl.Instrument()
+        if overtravel >= 0:
+            inst.overtravel = overtravel
+        self.perf = xl.Performer(urdf, inst)
         _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in)
         for w in warns + more:
             self.get_logger().warn(w)
@@ -85,35 +91,38 @@ class XylophoneRobot(Node):
         self.joint_pub.publish(msg)
         self._publish_markers(self.perf.arm.fk(q)[:3, 3])
 
-    def _marker(self, mid, ns, mtype, xyz, scale, rgb, a=1.0):
+    def _marker(self, mid, ns, mtype, xyz, scale, rgb, a=1.0, yaw=0.0):
         m = Marker()
         m.header.frame_id, m.ns, m.id, m.type = 'base', ns, mid, mtype
         m.action = Marker.ADD
         m.pose.position.x, m.pose.position.y, m.pose.position.z = map(float, xyz)
-        m.pose.orientation.w = 1.0
+        m.pose.orientation.z, m.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
         m.scale.x, m.scale.y, m.scale.z = map(float, scale)
         m.color = _rgba(rgb, a)
         return m
 
     def _publish_markers(self, tip):
         arr, now = MarkerArray(), time.monotonic()
+        inst = self.perf.inst
+        ux, uy = math.cos(inst.yaw), math.sin(inst.yaw)  # along a bar's long axis
         for i, n in enumerate(xl.BARS):
-            x, y = xl.bar_xy(n)
+            x, y, z = inst.pos(n)
             lit = max(0.0, 1.0 - (now - self.last_hit.get(n, -9)) / FLASH)
             hue = 0.75 * i / (len(xl.BARS) - 1)
             rgb = colorsys.hsv_to_rgb(hue, 0.75 - 0.5 * lit, 0.7 + 0.3 * lit)
             L = xl.bar_length(n)
             arr.markers.append(self._marker(
-                i, 'bars', Marker.CUBE, (x, y, xl.BAR_TOP_Z - 0.003),
-                (L, xl.PITCH * 0.85, 0.006), rgb))
+                i, 'bars', Marker.CUBE, (x, y, z - 0.003),
+                (L, inst.pitch * 0.85, 0.006), rgb, yaw=inst.yaw))
             t = self._marker(i, 'labels', Marker.TEXT_VIEW_FACING,
-                             (x - L / 2 - 0.012, y, xl.BAR_TOP_Z), (0, 0, 0.008), (1, 1, 1))
+                             (x - ux * (L / 2 + 0.012), y - uy * (L / 2 + 0.012), z),
+                             (0, 0, 0.008), (1, 1, 1))
             t.text = xl.note_name(n)
             arr.markers.append(t)
         arr.markers.append(self._marker(0, 'tip', Marker.SPHERE, tip, (0.01,) * 3,
                                         (0.1, 0.9, 0.3), 0.8))
-        t = self._marker(0, 'status', Marker.TEXT_VIEW_FACING, (xl.ROW_X, 0.0, 0.17),
-                         (0, 0, 0.02), (1, 1, 1))
+        above = (inst.first + inst.last) / 2 + (0, 0, 0.12)
+        t = self._marker(0, 'status', Marker.TEXT_VIEW_FACING, above, (0, 0, 0.02), (1, 1, 1))
         t.text = f'Playing: {self.song}'
         arr.markers.append(t)
         self.marker_pub.publish(arr)

@@ -90,3 +90,33 @@ def test_auto_key_removes_sharps(tmp_path):
     assert any('lowered' in w for w in plain)
     assert not any('lowered' in w for w in warns) and any('auto-key' in w for w in warns)
     assert all(n % 12 in xl.NATURALS for _, n, _ in fitted)
+
+
+def test_default_instrument_matches_the_original_layout():
+    inst = xl.Instrument()
+    for n in xl.BARS:
+        x, y = xl.bar_xy(n)
+        assert inst.pos(n) == pytest.approx([x, y, xl.BAR_TOP_Z])
+    assert inst.pitch == pytest.approx(xl.PITCH) and inst.yaw == pytest.approx(0.0)
+
+
+def test_calibrated_instrument_rotated_row_is_reachable_and_struck_accurately():
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    hw = {'xylophone': {'first': [0.20, 0.08, 0.04], 'last': [0.28, -0.08, 0.04],
+                        'keys': 15, 'mallet_length': 0.06}}
+    inst = xl.Instrument.from_hardware(hw)
+    assert inst.overtravel == 0.0 and inst.mallet == 0.06 and abs(inst.yaw) > 0.1
+    perf = xl.Performer(URDF, inst)
+    notes, _ = xl.fit_to_range(xl.builtin_song('twinkle'))
+    perf.schedule(notes, 60)
+    t, n = perf.events[5]
+    assert perf.arm.fk(perf.q_at(t))[:3, 3] == pytest.approx(inst.pos(n), abs=2e-3)
+
+
+def test_instrument_rejects_wrong_key_count_and_missing_calibration():
+    with pytest.raises(ValueError):
+        xl.Instrument.from_hardware({'xylophone': {'first': [0, 0, 0], 'last': [0, 1, 0],
+                                                   'keys': 25}})
+    with pytest.raises(RuntimeError):
+        xl.Instrument.from_hardware({})

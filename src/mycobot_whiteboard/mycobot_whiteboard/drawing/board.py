@@ -60,26 +60,32 @@ class Board:
         raise ValueError(f'unknown board preset {name!r}')
 
     @classmethod
-    def from_params(cls, name, origin=None, x_axis=None, normal=None, size=None):
-        if name != 'custom':
-            return cls.preset(name)
-        return cls(origin, x_axis, normal, *size)
+    def from_hardware(cls, hw=None):
+        """Calibrated board (and pen length) from hardware.yaml: (board, pen_length)."""
+        from mycobot_core import hardware
+        cfg = (hardware.load() if hw is None else hw).get('whiteboard')
+        if not cfg:
+            raise RuntimeError('no whiteboard calibration; run `ros2 run mycobot_bridge '
+                               'calibrate whiteboard` first')
+        return cls.from_three_points(cfg['p0'], cfg['px'], cfg['py']), cfg.get('pen_length')
 
     @classmethod
     def from_three_points(cls, p0, px, py):
-        """Calibrate from the pen on three corners: bottom-left, bottom-right, top-left.
+        """Board from the pen on three corners: bottom-left, bottom-right, top-left.
 
-        Orientation is chosen so the normal points away from the base-frame origin side
-        that the pen approaches from (towards the robot for an upright board).
+        Label the corners as seen from the pen's side, the way you read the board. Looked at
+        from that side, right x up points at you, so the normal is toward the pen. If it
+        points away, the corners were labelled from behind and the drawing would come out
+        mirrored or upside down, so that is an error rather than something to guess at.
         """
         p0, px, py = (np.asarray(p, float) for p in (p0, px, py))
         x, y = px - p0, py - p0
         n = _unit(np.cross(x, y))
         centre = p0 + (x + y) / 2
-        if n @ (-centre) < 0 and abs(n[2]) < 0.5:  # vertical board: face the robot
-            n = -n
-        elif abs(n[2]) >= 0.5 and n[2] < 0:        # table: face up
-            n = -n
+        toward_pen = n[2] if abs(n[2]) >= 0.5 else n @ (-centre)  # table: up; wall: the robot
+        if toward_pen <= 0:
+            raise ValueError('board corners look labelled from behind the board; label '
+                             'bottom-left, bottom-right, top-left as seen from the pen side')
         return cls(centre, x, n, np.linalg.norm(x), np.linalg.norm(y))
 
     def reachable_fraction(self, arm, n=7, lift=0.0):
