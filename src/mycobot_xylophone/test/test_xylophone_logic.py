@@ -46,3 +46,47 @@ def test_speed_check(perf):
     assert scale > 1
     _, warns = perf.schedule(fast, 240, auto_tempo=False)
     assert warns
+
+
+def _write_midi(path):
+    import mido
+    mid = mido.MidiFile(ticks_per_beat=480)
+
+    def part(msgs):
+        tr = mido.MidiTrack()
+        tr.extend(msgs)
+        mid.tracks.append(tr)
+
+    def notes(ch, pitches, gap=480):
+        out = []
+        for n in pitches:
+            out += [mido.Message('note_on', channel=ch, note=n, velocity=80, time=0),
+                    mido.Message('note_off', channel=ch, note=n, velocity=0, time=gap)]
+        return out
+    part([mido.MetaMessage('set_tempo', tempo=mido.bpm2tempo(100))])
+    part(notes(0, [36, 43, 36, 43], 960))                      # bass
+    part(notes(1, [67, 69, 71, 72, 74, 76, 78, 79]))           # melody in G major (F#)
+    part(notes(9, [36, 38] * 8, 240))                          # drums: busiest, must be skipped
+    mid.save(path)
+
+
+def test_read_midi_picks_melody_and_tempo(tmp_path):
+    f = str(tmp_path / 'song.mid')
+    _write_midi(f)
+    notes, info = xl.read_midi(f)
+    assert [n for _, n, _ in notes] == [67, 69, 71, 72, 74, 76, 78, 79]
+    assert info['bpm'] == pytest.approx(100) and 'channel 1' in info['part']
+    assert notes[0][0] == 0 and notes[1][0] == pytest.approx(1.0)
+    only_bass, _ = xl.read_midi(f, track=1)
+    assert [n for _, n, _ in only_bass][0] == 36
+
+
+def test_auto_key_removes_sharps(tmp_path):
+    f = str(tmp_path / 'song.mid')
+    _write_midi(f)
+    notes, _ = xl.read_midi(f)
+    _, plain = xl.fit_to_range(notes)
+    fitted, warns = xl.fit_to_range(notes, auto_key=True)
+    assert any('lowered' in w for w in plain)
+    assert not any('lowered' in w for w in warns) and any('auto-key' in w for w in warns)
+    assert all(n % 12 in xl.NATURALS for _, n, _ in fitted)

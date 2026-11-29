@@ -29,15 +29,26 @@ class XylophoneRobot(Node):
     def __init__(self):
         super().__init__('xylophone_robot')
         song = self.declare_parameter('song', 'twinkle').value
-        bpm = self.declare_parameter('bpm', 90.0).value
+        bpm = self.declare_parameter('bpm', 0.0).value  # 0 = the song's own tempo
         transpose = self.declare_parameter('transpose', 0).value
+        auto_key = self.declare_parameter('auto_key', True).value
+        track = self.declare_parameter('track', -1).value  # MIDI track, -1 = guess
         self.loop = self.declare_parameter('loop', True).value
         vmax = self.declare_parameter('max_joint_vel', 4.0).value
         count_in = self.declare_parameter('count_in', 1.5).value
 
-        notes = (xl.load_midi(song) if song.endswith(('.mid', '.midi'))
-                 else xl.builtin_song(song))
-        notes, warns = xl.fit_to_range(notes, transpose)
+        file_bpm = None
+        if song.endswith(('.mid', '.midi')):
+            notes, info = xl.read_midi(song, None if track < 0 else track)
+            file_bpm = info['bpm']
+            self.get_logger().info(f"MIDI: {info['part']} of {info['parts']} parts, "
+                                   f'file tempo {file_bpm:.0f} bpm')
+        else:
+            notes = xl.builtin_song(song)
+        if bpm <= 0:
+            bpm = file_bpm or 90.0
+        # an explicit transpose means the user is choosing the key themselves
+        notes, warns = xl.fit_to_range(notes, transpose, auto_key and not transpose)
         urdf = os.path.join(get_package_share_path('mycobot_description'), URDF)
         self.perf = xl.Performer(urdf)
         _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in)

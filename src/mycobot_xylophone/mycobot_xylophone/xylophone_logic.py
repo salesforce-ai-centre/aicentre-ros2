@@ -74,32 +74,57 @@ def song_names():
     return list(_SONGS)
 
 
-def load_midi(path, track=None):
-    """Monophonic (top note of each chord) note list from a MIDI file."""
+def read_midi(path, track=None):
+    """Melody from a MIDI file -> (notes, info).
+
+    Drums (channel 10) are skipped. Each (track, channel) is a candidate part; unless
+    `track` picks a MIDI track, the melody is guessed as the highest-pitched among the busy
+    parts. Chords collapse to their top note. `info` has the file's tempo ('bpm'), the
+    chosen part's name and the number of parts found.
+    """
     import mido
     mid = mido.MidiFile(path)
-    tracks = [mid.tracks[track]] if track is not None else mid.tracks
-    hits = {}
-    for tr in tracks:
+    bpm, parts = None, {}
+    for ti, tr in enumerate(mid.tracks):
         t = 0
         for msg in tr:
             t += msg.time
-            if msg.type == 'note_on' and msg.velocity > 0:
-                hits[t] = max(hits.get(t, 0), msg.note)
-    return [(t / mid.ticks_per_beat, n, 1.0) for t, n in sorted(hits.items())]
+            if msg.type == 'set_tempo' and bpm is None:
+                bpm = mido.tempo2bpm(msg.tempo)
+            elif msg.type == 'note_on' and msg.velocity > 0 and msg.channel != 9:
+                parts.setdefault((ti, msg.channel), []).append((t, msg.note))
+    if track is not None and track >= 0:
+        parts = {k: v for k, v in parts.items() if k[0] == track}
+    if not parts:
+        raise ValueError(f'no melodic notes found in {path}')
+    busiest = max(len({t for t, _ in h}) for h in parts.values())
+    busy = {k: h for k, h in parts.items() if len({t for t, _ in h}) >= 0.5 * busiest}
+    key = max(busy, key=lambda k: np.mean([n for _, n in busy[k]]))
+    tol = mid.ticks_per_beat / 16  # hits this close together count as one chord
+    hits = []
+    for t, n in sorted(parts[key]):
+        if hits and t - hits[-1][0] < tol:
+            hits[-1][1] = max(hits[-1][1], n)
+        else:
+            hits.append([t, n])
+    t0 = hits[0][0]
+    notes = [((t - t0) / mid.ticks_per_beat, n, 1.0) for t, n in hits]
+    info = {'bpm': bpm or 120.0, 'part': f'track {key[0]} channel {key[1]}',
+            'parts': len(parts)}
+    return notes, info
 
 
-def fit_to_range(notes, transpose=0):
-    """Shift/fold notes onto the bars. Returns (notes, warnings)."""
-    warns = []
-    notes = [(b, n + transpose, d) for b, n, d in notes]
-    if not notes:
-        return notes, warns
+def load_midi(path, track=None):
+    return read_midi(path, track)[0]
+
+
+def _fit(notes):
+    """Octave-shift as a block, fold strays, lower sharps. Returns (notes, folded, sharps)."""
     best = min(range(-5, 6), key=lambda k: (
         sum(not LOWEST <= n + 12 * k <= HIGHEST for _, n, _ in notes), abs(k)))
-    notes = [(b, n + 12 * best, d) for b, n, d in notes]
     out, folded, sharps = [], 0, 0
     for b, n, d in notes:
+        n += 12 * best
         while n < LOWEST:
             n, folded = n + 12, folded + 1
         while n > HIGHEST:
@@ -107,6 +132,26 @@ def fit_to_range(notes, transpose=0):
         if n % 12 not in NATURALS:
             n, sharps = n - 1, sharps + 1
         out.append((b, n, d))
+    return out, folded, sharps
+
+
+def fit_to_range(notes, transpose=0, auto_key=False):
+    """Shift/fold notes onto the bars. Returns (notes, warnings).
+
+    With `auto_key`, the semitone shift (-6..+5) needing the fewest sharps/flats is used;
+    otherwise `transpose` semitones are applied as given.
+    """
+    warns = []
+    notes = [(b, n + transpose, d) for b, n, d in notes]
+    if not notes:
+        return notes, warns
+    if auto_key:
+        shift = min(range(-6, 6), key=lambda s: (
+            lambda r: (3 * r[2] + r[1], abs(s)))(_fit([(b, n + s, d) for b, n, d in notes])))
+        if shift:
+            notes = [(b, n + shift, d) for b, n, d in notes]
+            warns.append(f'auto-key: transposed {shift:+d} semitones to avoid sharps')
+    out, folded, sharps = _fit(notes)
     if folded:
         warns.append(f'{folded} notes octave-folded into range')
     if sharps:
