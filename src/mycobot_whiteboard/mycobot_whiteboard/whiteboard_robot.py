@@ -9,7 +9,7 @@ import os
 import time
 
 import rclpy
-from ament_index_python import get_package_share_path
+from ament_index_python import get_package_share_directory
 from geometry_msgs.msg import Point
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -38,7 +38,7 @@ class WhiteboardRobot(Node):
         self.draw_speed = self.declare_parameter('draw_speed', 0.03).value
         self.loop = self.declare_parameter('loop', False).value
         self.board = Board.preset(name)
-        urdf = os.path.join(get_package_share_path('mycobot_description'), URDF)
+        urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
         self.arm = Arm(urdf, (0, 0, PEN_LENGTH), tool_dir=self.board.tool_dir)
         self.get_logger().info(
             f'{name} board: {100 * self.board.reachable_fraction(self.arm):.0f}% reachable')
@@ -172,4 +172,5 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     node.destroy_node()
-    rclpy.try_shutdown()
+    if rclpy.ok():
+        rclpy.shutdown()

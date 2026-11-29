@@ -1,6 +1,6 @@
 import os
 
-from ament_index_python import get_package_share_path
+from ament_index_python import get_package_share_directory
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -10,9 +10,9 @@ from launch.substitutions import Command, LaunchConfiguration
 
 
 def generate_launch_description():
-    model = os.path.join(get_package_share_path('mycobot_description'),
+    model = os.path.join(get_package_share_directory('mycobot_description'),
                          'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf')
-    rviz = os.path.join(get_package_share_path('mycobot_xylophone'), 'config/xylophone.rviz')
+    rviz = os.path.join(get_package_share_directory('mycobot_xylophone'), 'config/xylophone.rviz')
     args = [DeclareLaunchArgument('song', default_value='twinkle',
                                   description='twinkle | ode_to_joy | mary_lamb | path/to.mid'),
             DeclareLaunchArgument('bpm', default_value='0.0',

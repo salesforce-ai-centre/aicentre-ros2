@@ -58,4 +58,5 @@ def main(args=None):
     if node.stream:
         node.stream.close()
     node.destroy_node()
-    rclpy.try_shutdown()
+    if rclpy.ok():
+        rclpy.shutdown()

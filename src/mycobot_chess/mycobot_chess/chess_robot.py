@@ -9,7 +9,7 @@ import random
 
 import chess
 import rclpy
-from ament_index_python import get_package_share_path
+from ament_index_python import get_package_share_directory
 from geometry_msgs.msg import Point
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -35,7 +35,7 @@ class ChessRobot(Node):
         speed = self.declare_parameter('speed', 0.25).value
         seed = self.declare_parameter('seed', -1).value
         self.rng = random.Random(None if seed < 0 else seed)
-        urdf = os.path.join(get_package_share_path('mycobot_description'), URDF)
+        urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
         self.rate = 30.0
         self.planner = cl.Planner(urdf, speed=speed, rate=self.rate)
 

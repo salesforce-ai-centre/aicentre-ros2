@@ -8,7 +8,7 @@ import os
 import time
 
 import rclpy
-from ament_index_python import get_package_share_path
+from ament_index_python import get_package_share_directory
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import ColorRGBA, Int32
@@ -49,7 +49,7 @@ class XylophoneRobot(Node):
             bpm = file_bpm or 90.0
         # an explicit transpose means the user is choosing the key themselves
         notes, warns = xl.fit_to_range(notes, transpose, auto_key and not transpose)
-        urdf = os.path.join(get_package_share_path('mycobot_description'), URDF)
+        urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
         self.perf = xl.Performer(urdf)
         _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in)
         for w in warns + more:
@@ -127,4 +127,5 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     node.destroy_node()
-    rclpy.try_shutdown()
+    if rclpy.ok():
+        rclpy.shutdown()
