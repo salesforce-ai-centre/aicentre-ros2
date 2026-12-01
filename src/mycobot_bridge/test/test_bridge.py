@@ -90,7 +90,7 @@ def test_calibrate_xylophone_dry_run(tmp_path, monkeypatch):
     monkeypatch.setattr('builtins.input', lambda *_: '')
     out = tmp_path / 'hw.yaml'
     calibrate.main(['xylophone', '--dry-run', '--urdf', URDF, '--out', str(out),
-                    '--mallet', '0.06'])
+                    '--mallet', '0.06', '--reach-tries', '2'])
     x = hardware.load(out)['xylophone']
     assert x['keys'] == 15 and x['mallet_length'] == 0.06 and len(x['first']) == 3
 
@@ -187,8 +187,8 @@ def test_unreachable_keys_flags_a_row_out_of_reach():
     if not os.path.exists(URDF):
         pytest.skip('URDF not found')
     kin = calibrate.Arm(URDF, (0, 0, 0.05))
-    far = [[0.6, 0.2 - 0.4 * k / 14, 0.045] for k in range(15)]
-    assert len(calibrate.unreachable_keys(kin, far)) >= 10
+    far = [[0.6, 0.2 - 0.4 * k / 6, 0.045] for k in range(7)]
+    assert len(calibrate.unreachable_keys(kin, far, tries=8, give_up_after=99)) == 7
 
 
 def test_calibrate_xylophone_measuring_three_keys(tmp_path, monkeypatch):
@@ -197,7 +197,7 @@ def test_calibrate_xylophone_measuring_three_keys(tmp_path, monkeypatch):
     monkeypatch.setattr('builtins.input', lambda *_: '')
     out = tmp_path / 'hw.yaml'
     calibrate.main(['xylophone', '--dry-run', '--urdf', URDF, '--out', str(out),
-                    '--touch', '1,8,15'])
+                    '--touch', '1,8,15', '--reach-tries', '2'])
     x = hardware.load(out)['xylophone']
     assert sorted(x['touched']) == [1, 8, 15]
 
@@ -240,3 +240,25 @@ def test_calibrate_tool_refuses_to_save_when_the_wrist_never_moved(tmp_path, mon
     with pytest.raises(SystemExit):
         calibrate.main(['tool', '--dry-run', '--urdf', URDF, '--out', str(out)])
     assert not out.exists()
+
+
+def test_reach_check_does_not_cry_wolf_on_a_row_the_planner_can_play():
+    """Regression: a quick check once reported key 14 of a reachable row as out of reach."""
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    first, last = np.array([0.261, 0.195, 0.045]), np.array([0.249, -0.133, 0.045])
+    row = [first + (last - first) * k / 14 for k in range(15)]
+    assert calibrate.unreachable_keys(calibrate.Arm(URDF, (0, 0, 0.05)), row) == []
+
+
+def test_unreachable_report_names_each_key_and_its_distance():
+    text = '\n'.join(calibrate.unreachable_report([[0.3, 0.4, 0.045]] * 3, [2, 3]))
+    assert 'key 2' in text and 'key 3' in text and '50.0 cm' in text
+
+
+def test_reach_check_stops_early_when_most_keys_fail():
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    kin = calibrate.Arm(URDF, (0, 0, 0.05))
+    far = [[0.6, 0.2 - 0.4 * k / 14, 0.045] for k in range(15)]
+    assert len(calibrate.unreachable_keys(kin, far, tries=2)) == 6  # gave up, did not test all 15

@@ -142,12 +142,18 @@ def choose_fit(touched, requested='auto', tight=0.006):
     return 'line', line, curve
 
 
-def unreachable_keys(kin, positions, hover=0.025):
-    """1-based numbers of keys the arm can't reach with the mallet vertical (hover and strike)."""
+def unreachable_keys(kin, positions, hover=0.025, tries=300, give_up_after=6):
+    """1-based numbers of keys the arm can't reach with the mallet vertical (hover and strike).
+
+    Uses the same effort as the planner (start from the neighbouring key, then many random
+    restarts), so a key is only reported when the planner would also fail on it. A quick
+    check gives false alarms: the solver can get stuck on points that are easily reachable.
+    Stops after `give_up_after` failures (then the data is more likely wrong than the reach).
+    """
     pos = np.asarray(positions, float)
     q = np.array([0.0, -0.8, -1.8, 1.0, 1.57, 0.0])
     mid = len(pos) // 2
-    q, _ = kin.ik(pos[mid] + (0, 0, hover), q, tries=100)
+    q, _ = kin.ik(pos[mid] + (0, 0, hover), q, tries=tries)
     bad = []
     for k in sorted(range(len(pos)), key=lambda k: abs(k - mid)):
         good = True
@@ -155,13 +161,27 @@ def unreachable_keys(kin, positions, hover=0.025):
             target = pos[k] + (0, 0, dz)
             q2, ok = kin._solve(target, q, 80)
             if not ok:
-                q2, ok = kin.ik(target, q, tries=5)
+                q2, ok = kin.ik(target, q, tries=tries)
             good &= bool(ok)
             if ok:
                 q = q2
+            else:
+                break
         if not good:
             bad.append(k + 1)
+            if len(bad) >= give_up_after:
+                break
     return sorted(bad)
+
+
+def unreachable_report(positions, bad):
+    """Plain-language lines for keys the planner would not reach."""
+    lines = []
+    for k in bad:
+        x, y, z = positions[k - 1]
+        lines.append(f'  key {k}: x={x:.3f} y={y:.3f} z={z:.3f}, {np.hypot(x, y) * 100:.1f} cm '
+                     'from the base axis')
+    return lines
 
 
 def live_tip(arm, kin, seconds=None, rate=5.0, out=print, sleep=time.sleep):
@@ -195,6 +215,8 @@ def main(argv=None):
                     help="xylophone: key numbers to measure, e.g. 1,8,15 or all (1 = lowest)")
     ap.add_argument('--fit', default='auto', choices=['auto', 'raw', 'line', 'curve'],
                     help='xylophone: how to turn the measured keys into a row')
+    ap.add_argument('--reach-tries', type=int, default=300,
+                    help='xylophone: solver restarts per key in the reach check')
     ap.add_argument('--key-width', type=float, default=0.026, help='for the sanity check (m)')
     ap.add_argument('--seconds', type=float, help='tip mode: stop after this long')
     ap.add_argument('--port', default='/dev/ttyAMA0')
@@ -272,10 +294,15 @@ def main(argv=None):
                 'curve': ' (a gentle curve fitted through all the touches)'}[fit])
             for w in xylophone_warnings(first, last, a.keys, a.key_width):
                 print(f'WARNING: {w}')
-            bad = unreachable_keys(kin, pos)
+            bad = unreachable_keys(kin, pos, tries=a.reach_tries)
             if bad:
-                print(f'WARNING: keys {bad} are outside the arm\'s reach with the mallet '
-                      'vertical. Move the xylophone, or play fewer keys.')
+                print(f'WARNING: the planner could not reach keys {bad} with the mallet '
+                      'vertical, even after many tries. Where they are:')
+                print('\n'.join(unreachable_report(pos, bad)))
+                print('  You touched them, but possibly with the mallet tilted. Move the '
+                      'xylophone, or play fewer keys.')
+            else:
+                print('  All keys are reachable with the mallet vertical.')
         else:
             p0 = record(arm, kin, 'Touch the pen to the BOTTOM-LEFT corner')
             px = record(arm, kin, 'Touch the pen to the BOTTOM-RIGHT corner')
