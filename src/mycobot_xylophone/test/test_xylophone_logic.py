@@ -151,3 +151,8 @@ def test_slow_speed_limit_does_not_stretch_the_song_absurdly(perf):
     for (t0, q0, _), (t1, q1, travel) in zip(keys, keys[1:]):
         if travel:
             assert np.max(np.abs(q1 - q0)) / (t1 - t0) <= 0.5 + 1e-9
+
+
+def test_scale_song_visits_every_key():
+    notes, warns = xl.fit_to_range(xl.builtin_song('scale'))
+    assert set(n for _, n, _ in notes) == set(xl.BARS) and not warns

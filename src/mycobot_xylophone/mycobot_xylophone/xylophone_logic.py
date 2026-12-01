@@ -116,6 +116,9 @@ def _melody(tokens):
 
 
 _SONGS = {
+    # every key once, up then down: the alignment check for calibration
+    'scale': 'C5 D5 E5 F5 G5 A5 B5 C6 D6 E6 F6 G6 A6 B6 C7 '
+             'B6 A6 G6 F6 E6 D6 C6 B5 A5 G5 F5 E5 D5 C5',
     'twinkle': 'C5 C5 G5 G5 A5 A5 G5:2 F5 F5 E5 E5 D5 D5 C5:2 '
                'G5 G5 F5 F5 E5 E5 D5:2 G5 G5 F5 F5 E5 E5 D5:2 '
                'C5 C5 G5 G5 A5 A5 G5:2 F5 F5 E5 E5 D5 D5 C5:2',
