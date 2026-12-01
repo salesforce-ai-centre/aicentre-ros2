@@ -1,5 +1,6 @@
 import os
 
+import numpy as np
 import pytest
 
 from mycobot_xylophone import xylophone_logic as xl
@@ -138,3 +139,15 @@ def test_air_offset_keeps_the_mallet_above_the_keys(perf):
     t, n = high.events[2]
     tip = high.arm.fk(high.q_at(t))[:3, 3]
     assert tip[2] == pytest.approx(inst.pos(n)[2] + 0.03 - inst.overtravel, abs=2e-3)
+
+
+def test_slow_speed_limit_does_not_stretch_the_song_absurdly(perf):
+    """The opening and closing moves must adapt to the limit, not force a huge slowdown."""
+    notes, _ = xl.fit_to_range(xl.builtin_song('twinkle'))
+    scale, warns = perf.schedule(notes, 40, max_joint_vel=0.5)
+    assert scale < 2 and not any('exceed' in w for w in warns)
+    # every travel segment, including the first and last, respects the cap
+    keys = perf.keys
+    for (t0, q0, _), (t1, q1, travel) in zip(keys, keys[1:]):
+        if travel:
+            assert np.max(np.abs(q1 - q0)) / (t1 - t0) <= 0.5 + 1e-9

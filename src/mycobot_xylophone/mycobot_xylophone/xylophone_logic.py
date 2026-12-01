@@ -248,16 +248,21 @@ class Performer:
         self.home = self.hover[BARS[mid]]
         self.keys, self.events, self.times = [], [], []
 
-    def _build(self, notes, spb, count_in, scale):
+    def _build(self, notes, spb, count_in, scale, max_vel):
         """Keyframes (t, q) and strike events; returns violations of joint speed."""
         keys = [(0.0, self.home, False)]  # third item: is a travel segment ending here
+        # The opening and closing moves don't scale with the tempo, so give them as long as
+        # the speed limit needs (otherwise slowing the song could never make them legal).
+        first = self.hover[notes[0][1]] if notes else self.home
+        lead = max(count_in, T_DOWN + 1.1 * np.max(np.abs(first - self.home)) / max_vel)
         events = []
         for beat, n, _ in notes:
-            t = count_in + beat * spb * scale
+            t = lead + beat * spb * scale
             keys += [(t - T_DOWN, self.hover[n], True), (t, self.strike[n], False),
                      (t + T_UP, self.hover[n], False)]
             events.append((t, n))
-        keys.append((keys[-1][0] + 0.6, self.home, True))
+        back = max(0.6, 1.1 * np.max(np.abs(self.home - keys[-1][1])) / max_vel)
+        keys.append((keys[-1][0] + back, self.home, True))
         bad = []
         for (t0, q0, _), (t1, q1, travel) in zip(keys, keys[1:]):
             if not travel:
@@ -271,7 +276,7 @@ class Performer:
         """Plan the performance. Returns (tempo_scale, warnings)."""
         spb, scale, warns = 60.0 / bpm, 1.0, []
         while True:
-            keys, events, bad = self._build(notes, spb, count_in, scale)
+            keys, events, bad = self._build(notes, spb, count_in, scale, max_joint_vel)
             worst = max([need for _, need in bad if need > max_joint_vel], default=0)
             if not worst:
                 break
