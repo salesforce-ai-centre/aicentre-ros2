@@ -43,10 +43,11 @@ def xylophone_warnings(first, last, keys=15, key_width=0.026, level_tol=0.015):
     pitch = span / (keys - 1)
     out = []
     if pitch < key_width:
-        out.append(f'the end keys are {span * 100:.1f} cm apart, a spacing of '
-                   f'{pitch * 1000:.0f} mm, but the keys are {key_width * 1000:.0f} mm wide, so they would overlap. '
-                   f'At least {(keys - 1) * key_width * 100:.1f} cm is needed. Were the touched '
-                   'points really the centres of the two end keys?')
+        out.append(
+            f'the end keys are {span * 100:.1f} cm apart, a spacing of {pitch * 1000:.0f} mm, '
+            f'but the keys are {key_width * 1000:.0f} mm wide, so they would overlap. At least '
+            f'{(keys - 1) * key_width * 100:.1f} cm is needed. Were the touched points really '
+            'the centres of the two end keys?')
     if abs(first[2] - last[2]) > level_tol:
         out.append(f'the two points differ in height by {abs(first[2] - last[2]) * 100:.1f} cm; '
                    'the key tops should be level')
