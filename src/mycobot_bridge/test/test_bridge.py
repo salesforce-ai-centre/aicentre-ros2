@@ -210,3 +210,33 @@ def test_choose_fit_picks_line_for_noise_and_curve_for_a_real_bend():
     assert calibrate.choose_fit(bent)[0] == 'curve'
     assert calibrate.choose_fit({1: base[1], 8: base[8], 15: base[15]})[0] == 'raw'
     assert calibrate.choose_fit(noisy, 'raw')[0] == 'raw'
+
+
+def test_resolve_tool_prefers_the_command_line_then_the_measured_file(tmp_path):
+    f = tmp_path / 'hw.yaml'
+    t, src = calibrate.resolve_tool('xylophone', None, 0.05, f)
+    assert t.tolist() == [0, 0, 0.05] and 'wrist axis' in src
+    hardware.update('xylophone', {'tool_offset': [0.03, 0.0, 0.09]}, f)
+    t, src = calibrate.resolve_tool('xylophone', None, 0.05, f)
+    assert t.tolist() == [0.03, 0.0, 0.09] and 'measured' in src
+    assert calibrate.resolve_tool('xylophone', '0.01,0.02,0.03', 0.05, f)[0].tolist() == [
+        0.01, 0.02, 0.03]
+    with pytest.raises(ValueError):
+        calibrate.resolve_tool('xylophone', '1,2', 0.05, f)
+
+
+def test_tool_report_rejects_a_wrist_that_barely_moved_or_noisy_touches():
+    lines, ok = calibrate.tool_report(np.array([0.03, 0.0, 0.09]), np.zeros(3), 0.0008, 12)
+    assert ok and 'x=+3.0' in lines[0]
+    assert not calibrate.tool_report(np.zeros(3), np.zeros(3), 0.0008, 1e6)[1]
+    assert not calibrate.tool_report(np.zeros(3), np.zeros(3), 0.02, 12)[1]
+
+
+def test_calibrate_tool_refuses_to_save_when_the_wrist_never_moved(tmp_path, monkeypatch):
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    monkeypatch.setattr('builtins.input', lambda *_: '')
+    out = tmp_path / 'hw.yaml'
+    with pytest.raises(SystemExit):
+        calibrate.main(['tool', '--dry-run', '--urdf', URDF, '--out', str(out)])
+    assert not out.exists()

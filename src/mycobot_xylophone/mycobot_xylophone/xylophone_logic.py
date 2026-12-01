@@ -73,7 +73,7 @@ class Instrument:
     """
 
     def __init__(self, first=None, last=None, mallet=TOOL_OFFSET[2], overtravel=OVERTRAVEL,
-                 points=None):
+                 points=None, tool=None):
         if points is None:
             half = (len(BARS) - 1) / 2 * PITCH
             first = np.array((ROW_X, half, BAR_TOP_Z) if first is None else first, float)
@@ -83,7 +83,14 @@ class Instrument:
         self.points = np.asarray(points, float)
         if self.points.shape != (len(BARS), 3):
             raise ValueError(f'need {len(BARS)} key positions')
-        self.mallet, self.overtravel = float(mallet), float(overtravel)
+        # where the striking point is, in the flange frame (m): straight along the flange axis
+        # unless a holder offsets it sideways
+        self.tool = np.array((0.0, 0.0, mallet) if tool is None else tool, float)
+        self.overtravel = float(overtravel)
+
+    @property
+    def mallet(self):
+        return float(self.tool[2])
 
     @property
     def first(self):
@@ -108,8 +115,8 @@ class Instrument:
 
     def raised(self, dz):
         """The same instrument `dz` metres higher (for air tests)."""
-        return Instrument(mallet=self.mallet, overtravel=self.overtravel,
-                          points=self.points + (0.0, 0.0, dz))
+        return Instrument(overtravel=self.overtravel, points=self.points + (0.0, 0.0, dz),
+                          tool=self.tool)
 
     @classmethod
     def from_hardware(cls, hw=None):
@@ -120,15 +127,15 @@ class Instrument:
         if cfg.get('keys', len(BARS)) != len(BARS):
             raise ValueError(f"calibrated for {cfg['keys']} keys but the songs map onto "
                              f'{len(BARS)} (two diatonic octaves, C to C)')
-        mallet = cfg.get('mallet_length', TOOL_OFFSET[2])
+        tool = cfg.get('tool_offset') or (0.0, 0.0, cfg.get('mallet_length', TOOL_OFFSET[2]))
         depth = cfg.get('strike_depth', 0.0)  # touch the key surface until you decide otherwise
         measured = cfg.get('touched')
         if measured and len(measured) >= 2:
             degree = {'line': 1, 'curve': 2}.get(cfg.get('row_fit', 'raw'))
             points = (interpolate_row(measured, len(BARS)) if degree is None
                       else fit_row(measured, len(BARS), degree))
-            return cls(mallet=mallet, overtravel=depth, points=points)
-        return cls(cfg['first'], cfg['last'], mallet, depth)
+            return cls(overtravel=depth, points=points, tool=tool)
+        return cls(cfg['first'], cfg['last'], overtravel=depth, tool=tool)
 
 
 # ----------------------------------------------------------------- songs
@@ -260,7 +267,7 @@ class Performer:
 
     def __init__(self, urdf_path, instrument=None):
         self.inst = instrument or Instrument()
-        self.arm = Arm(urdf_path, (0.0, 0.0, self.inst.mallet))
+        self.arm = Arm(urdf_path, tuple(self.inst.tool))
         seed = np.array([0.0, -0.8, -1.8, 1.0, 1.57, 0.0])
         self.hover, self.strike = {}, {}
         mid = len(BARS) // 2

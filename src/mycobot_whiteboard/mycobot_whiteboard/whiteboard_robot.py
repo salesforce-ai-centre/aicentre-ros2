@@ -19,6 +19,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from mycobot_whiteboard.drawing import content
 from mycobot_whiteboard.drawing.board import Board
 from mycobot_whiteboard.drawing.planner import DrawPlanner
+from mycobot_core import hardware
 from mycobot_core.kinematics import Arm
 
 URDF = 'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf'
@@ -37,13 +38,17 @@ class WhiteboardRobot(Node):
         self.text_height = self.declare_parameter('text_height', 0.018).value
         self.draw_speed = self.declare_parameter('draw_speed', 0.03).value
         self.loop = self.declare_parameter('loop', False).value
-        pen = self.declare_parameter('pen_length', -1.0).value  # -1 = from calibration/default
+        pen_arg = self.declare_parameter('pen_length', -1.0).value  # -1 = calibration/default
+        tool = None
         if name == 'calibrated':
             self.board, cal_pen = Board.from_hardware()
-            pen = pen if pen > 0 else (cal_pen or PEN_LENGTH)
+            tool = hardware.load().get('whiteboard', {}).get('tool_offset')
+            pen = pen_arg if pen_arg > 0 else (cal_pen or PEN_LENGTH)
         else:
             self.board = Board.preset(name)
-            pen = pen if pen > 0 else PEN_LENGTH
+            pen = pen_arg if pen_arg > 0 else PEN_LENGTH
+        # a measured 3-D tool offset wins unless pen_length is given explicitly
+        tool = tuple(tool) if tool and pen_arg <= 0 else (0, 0, pen)
         air = self.declare_parameter('air_offset', 0.0).value  # m: draw this far above the board
         self.plan_board = self.board
         if air:
@@ -52,7 +57,7 @@ class WhiteboardRobot(Node):
             self.plan_board = Board(b.origin + b.normal * air, b.x_axis, b.normal,
                                     b.width, b.height)
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
-        self.arm = Arm(urdf, (0, 0, pen), tool_dir=self.board.tool_dir)
+        self.arm = Arm(urdf, tool, tool_dir=self.board.tool_dir)
         self.get_logger().info(
             f'{name} board: {100 * self.board.reachable_fraction(self.arm):.0f}% reachable')
 

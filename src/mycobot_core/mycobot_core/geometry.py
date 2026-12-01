@@ -50,3 +50,24 @@ def fit_residual(touched, degree=1):
     fitted = fit_row(touched, max(nums), degree)
     return float(max(np.linalg.norm(fitted[n - 1] - np.asarray(touched[n], float))
                      for n in nums))
+
+
+def solve_tool_offset(rotations, positions):
+    """Tool-centre-point from poses that all touch one fixed point.
+
+    `rotations` and `positions` are the flange orientation (3x3) and position at each touch.
+    For every pose  R_i t + p_i = P  where t is the tool offset in the flange frame and P the
+    fixed point; this solves for t and P by least squares. Returns (t, P, rms, cond):
+    `rms` is the leftover error (m) and `cond` the conditioning (huge when the wrist hardly
+    changed orientation, in which case t cannot be told apart from P and is meaningless).
+    """
+    rots = [np.asarray(r, float) for r in rotations]
+    pos = [np.asarray(q, float) for q in positions]
+    if len(rots) < 3:
+        raise ValueError('need at least 3 poses')
+    A = np.vstack([np.hstack([r, -np.eye(3)]) for r in rots])
+    b = -np.concatenate(pos)
+    x, *_ = np.linalg.lstsq(A, b, rcond=None)
+    resid = (A @ x - b).reshape(-1, 3)
+    rms = float(np.sqrt(np.mean(np.sum(resid ** 2, axis=1))))
+    return x[:3], x[3:], rms, float(np.linalg.cond(A))

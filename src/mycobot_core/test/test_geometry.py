@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from mycobot_core.geometry import fit_residual, fit_row, interpolate_row
+from mycobot_core.geometry import fit_residual, fit_row, interpolate_row, solve_tool_offset
 
 
 def _row(n=15):
@@ -51,3 +51,36 @@ def test_a_curve_fit_follows_a_bent_row_that_a_line_cannot():
 def test_fit_needs_enough_points():
     with pytest.raises(ValueError):
         fit_row({1: [0, 0, 0], 2: [1, 0, 0]}, 15, 2)
+
+
+def _rot(axis, angle):
+    axis = np.asarray(axis, float) / np.linalg.norm(axis)
+    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    return np.eye(3) + np.sin(angle) * k + (1 - np.cos(angle)) * k @ k
+
+
+def _touches(tool, point, rots):
+    return rots, [point - r @ tool for r in rots]
+
+
+def test_tool_offset_is_recovered_from_touches_at_different_wrist_angles():
+    rng = np.random.default_rng(3)
+    rots = [_rot(rng.normal(size=3), rng.uniform(0.3, 0.8)) for _ in range(6)]
+    tool, point = np.array([0.03, -0.012, 0.09]), np.array([0.25, 0.05, 0.045])
+    t, p, rms, cond = solve_tool_offset(*_touches(tool, point, rots))
+    assert np.allclose(t, tool, atol=1e-9) and np.allclose(p, point, atol=1e-9)
+    assert rms < 1e-9 and cond < 50
+
+
+def test_tool_offset_tolerates_millimetre_noise_but_flags_an_unchanged_wrist():
+    rng = np.random.default_rng(4)
+    rots = [_rot(rng.normal(size=3), rng.uniform(0.3, 0.8)) for _ in range(8)]
+    tool, point = np.array([0.03, -0.012, 0.09]), np.array([0.25, 0.05, 0.045])
+    rs, ps = _touches(tool, point, rots)
+    ps = [q + rng.normal(scale=0.001, size=3) for q in ps]
+    t, _, rms, _ = solve_tool_offset(rs, ps)
+    assert np.linalg.norm(t - tool) < 0.006 and rms < 0.003
+    same = [np.eye(3)] * 6  # wrist never rotated: t and the touch point cannot be separated
+    assert solve_tool_offset(*_touches(tool, point, same))[3] > 1e6
+    with pytest.raises(ValueError):
+        solve_tool_offset(rs[:2], ps[:2])

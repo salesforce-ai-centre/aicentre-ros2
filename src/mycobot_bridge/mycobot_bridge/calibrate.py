@@ -8,7 +8,10 @@
                                            (--fit raw|line|curve|auto, default auto)
     calibrate whiteboard --pen 0.10        bottom-left, bottom-right, top-left corners
                                            (labelled as seen from the arm's side)
-    calibrate tip --mallet 0.05            live readout of the tool tip, to check distances
+    calibrate tool --for xylophone         measure where the mallet/pen tip is relative to the
+                                           wrist (any holder, any offset): touch ONE fixed point
+                                           from several wrist angles. Do this first.
+    calibrate tip                          live readout of the tool tip, to check distances
                                            and heights with a ruler (saves nothing)
 Servos are released so you can move the arm by hand, then locked again.
 """
@@ -20,7 +23,7 @@ import numpy as np
 
 from mycobot_bridge.arm_io import FakeArm, RealArm, require_link
 from mycobot_core import hardware
-from mycobot_core.geometry import fit_residual, fit_row, interpolate_row
+from mycobot_core.geometry import fit_residual, fit_row, interpolate_row, solve_tool_offset
 from mycobot_core.kinematics import Arm
 
 URDF = 'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf'
@@ -42,6 +45,18 @@ def record(arm, kin, prompt, ask=None):
     raise RuntimeError('could not read the arm angles')
 
 
+def record_pose(arm, kin, prompt, ask=None):
+    """Wrist orientation and position (base frame) at one reading, for tool calibration."""
+    (ask or input)(f'{prompt}  [Enter to record] ')
+    for _ in range(5):
+        deg = arm.get_angles()
+        if deg is not None:
+            T = kin.fk(np.radians(deg))
+            print(f'  recorded wrist at x={T[0, 3]:.3f} y={T[1, 3]:.3f} z={T[2, 3]:.3f} m')
+            return T[:3, :3].copy(), T[:3, 3].copy()
+    raise RuntimeError('could not read the arm angles')
+
+
 def xylophone_warnings(first, last, keys=15, key_width=0.026, level_tol=0.015):
     """Reasons the two recorded key positions can't both be right (empty list if plausible)."""
     first, last = np.asarray(first, float), np.asarray(last, float)
@@ -58,6 +73,37 @@ def xylophone_warnings(first, last, keys=15, key_width=0.026, level_tol=0.015):
         out.append(f'the two points differ in height by {abs(first[2] - last[2]) * 100:.1f} cm; '
                    'the key tops should be level')
     return out
+
+
+def resolve_tool(section, explicit=None, scalar=0.05, path=None):
+    """The tool offset (x, y, z in the wrist frame, m) and where it came from."""
+    if explicit:
+        vals = [float(v) for v in explicit.split(',')]
+        if len(vals) != 3:
+            raise ValueError('--tool-offset needs x,y,z')
+        return np.array(vals), 'given on the command line'
+    cfg = hardware.load(path).get(section, {})
+    if cfg.get('tool_offset'):
+        return np.array(cfg['tool_offset'], float), 'hardware.yaml (measured)'
+    return np.array([0.0, 0.0, scalar]), f'straight along the wrist axis, {scalar * 100:.0f} cm'
+
+
+def tool_report(offset, point, rms, cond, rms_ok=0.003, cond_ok=200.0):
+    """Lines describing a tool-centre-point result, and whether it can be trusted."""
+    x, y, z = (offset * 100).tolist()
+    lines = [f'  tool offset in the wrist frame: x={x:+.1f} y={y:+.1f} z={z:+.1f} cm',
+             f'  touches agree to {rms * 1000:.1f} mm (rms); conditioning {cond:.0f}']
+    ok = True
+    if cond > cond_ok:
+        ok = False
+        lines.append('  PROBLEM: the wrist barely changed angle between touches, so the offset '
+                     'cannot be separated from the touch point. Tilt and turn the wrist much '
+                     'more (at least 30 degrees each way, around different axes).')
+    if rms > rms_ok:
+        ok = False
+        lines.append(f'  PROBLEM: the touches disagree by {rms * 1000:.1f} mm; the tip was not '
+                     f'on the same point each time (limit {rms_ok * 1000:.0f} mm).')
+    return lines, ok
 
 
 def parse_touch(spec, keys=15):
@@ -135,7 +181,13 @@ def live_tip(arm, kin, seconds=None, rate=5.0, out=print, sleep=time.sleep):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('what', choices=['xylophone', 'whiteboard', 'tip'])
+    ap.add_argument('what', choices=['xylophone', 'whiteboard', 'tool', 'tip'])
+    ap.add_argument('--for', dest='section', default='xylophone',
+                    choices=['xylophone', 'whiteboard'],
+                    help='tool/tip modes: which tool (default xylophone)')
+    ap.add_argument('--tool-offset', help='x,y,z of the tip in the wrist frame (m); '
+                    'overrides the measured value')
+    ap.add_argument('--poses', type=int, default=6, help='tool mode: number of touches')
     ap.add_argument('--mallet', type=float, default=0.05, help='mallet length past flange (m)')
     ap.add_argument('--pen', type=float, default=0.10, help='pen length past flange (m)')
     ap.add_argument('--keys', type=int, default=15)
@@ -156,14 +208,39 @@ def main(argv=None):
     if urdf is None:
         from ament_index_python.packages import get_package_share_directory
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
-    length = a.pen if a.what == 'whiteboard' else a.mallet
-    kin = Arm(urdf, (0.0, 0.0, length))
+    section = 'whiteboard' if a.what == 'whiteboard' else a.section
+    if a.what == 'tool':
+        tool, source = np.zeros(3), 'none (measuring it)'
+    else:
+        tool, source = resolve_tool(section, a.tool_offset,
+                                    a.pen if section == 'whiteboard' else a.mallet, a.out)
+    kin = Arm(urdf, tuple(tool))
+    print(f'Tool offset used: {np.round(tool, 4).tolist()} m ({source})')
     arm = FakeArm() if a.dry_run else RealArm(a.port, a.baud)
     require_link(arm, a.port)  # never go limp on an arm we can't read
 
     arm.release()
     print('Servos released: the arm will go limp. Support it while you position the tip.')
     try:
+        if a.what == 'tool':
+            bare = kin  # no tool offset: the flange pose is what we need
+            print('Put the tool tip on ONE fixed point (mark it with a dot). Keep it there and '
+                  'change the wrist angle a lot for each touch.')
+            rots, poss = [], []
+            for i in range(a.poses):
+                rot, pos = record_pose(arm, bare, f'Touch {i + 1}/{a.poses}: tip on the dot, '
+                                       'wrist tilted a new way')
+                rots.append(rot)
+                poss.append(pos)
+            offset, point, rms, cond = solve_tool_offset(rots, poss)
+            lines, good = tool_report(offset, point, rms, cond)
+            print('\n'.join(lines))
+            if not good:
+                raise SystemExit('Not saved. Repeat the tool calibration.')
+            values = {'tool_offset': offset.round(4).tolist()}
+            path = hardware.update(section, values, a.out)
+            print(f'Saved {section} tool offset to {path}. Now calibrate the keys/board.')
+            return
         if a.what == 'tip':
             print('Move the tool tip by hand; Ctrl-C to finish. Compare with a ruler.')
             live_tip(arm, kin, a.seconds)
@@ -179,7 +256,8 @@ def main(argv=None):
             pos = (interpolate_row(touched, a.keys) if degree is None
                    else fit_row(touched, a.keys, degree))
             first, last = pos[0].round(4).tolist(), pos[-1].round(4).tolist()
-            values = {'first': first, 'last': last, 'keys': a.keys, 'mallet_length': length,
+            values = {'first': first, 'last': last, 'keys': a.keys,
+                      'mallet_length': float(tool[2]), 'tool_offset': tool.round(4).tolist(),
                       'touched': touched, 'row_fit': fit}
             print(f'Key 1 at {first}, key {a.keys} at {last}')
             print('\n'.join(row_report(touched)))
@@ -202,7 +280,8 @@ def main(argv=None):
             p0 = record(arm, kin, 'Touch the pen to the BOTTOM-LEFT corner')
             px = record(arm, kin, 'Touch the pen to the BOTTOM-RIGHT corner')
             py = record(arm, kin, 'Touch the pen to the TOP-LEFT corner')
-            values = {'p0': p0, 'px': px, 'py': py, 'pen_length': length}
+            values = {'p0': p0, 'px': px, 'py': py, 'pen_length': float(tool[2]),
+                      'tool_offset': tool.round(4).tolist()}
     finally:
         arm.lock()
     path = hardware.update(a.what, values, a.out)

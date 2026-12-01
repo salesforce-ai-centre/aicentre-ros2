@@ -179,3 +179,21 @@ def test_calibrated_row_fit_smooths_a_misplaced_touch():
     bar = xl.BARS[7]
     assert np.linalg.norm(raw.pos(bar) - true.pos(bar)) > 0.010
     assert np.linalg.norm(line.pos(bar) - true.pos(bar)) < 0.004
+
+
+def test_a_holder_that_offsets_the_mallet_sideways_still_plans_accurately(perf):
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    hw = {'xylophone': {'first': [0.24, 0.2, 0.045], 'last': [0.25, -0.2, 0.045], 'keys': 15,
+                        'tool_offset': [0.03, 0.0, 0.09]}}
+    inst = xl.Instrument.from_hardware(hw)
+    assert inst.tool.tolist() == [0.03, 0.0, 0.09] and inst.mallet == pytest.approx(0.09)
+    offset = xl.Performer(URDF, inst)
+    notes, _ = xl.fit_to_range(xl.builtin_song('scale'))
+    offset.schedule(notes, 30, max_joint_vel=0.5)
+    t, n = offset.events[4]
+    assert offset.arm.fk(offset.q_at(t))[:3, 3] == pytest.approx(inst.pos(n), abs=2e-3)
+    # the old scalar setting still means "straight along the wrist axis"
+    old = xl.Instrument.from_hardware({'xylophone': dict(hw['xylophone'], tool_offset=None,
+                                                         mallet_length=0.05)})
+    assert old.tool.tolist() == [0, 0, 0.05]
