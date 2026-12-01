@@ -10,6 +10,7 @@ import time
 import numpy as np
 
 from mycobot_bridge.arm_io import FakeArm, RealArm, require_link
+from mycobot_core import hardware
 
 
 def analyze(t, cmd, act, freq):
@@ -94,6 +95,11 @@ def main(argv=None):
     ap.add_argument('--rate', type=float, default=10.0, help='command rate (Hz)')
     ap.add_argument('--speed', type=int, default=25)
     ap.add_argument('--max-vel', type=float, default=1.0, help='skip faster sweeps (rad/s)')
+    ap.add_argument('--speeds', default='5,10,25,50,75,100',
+                    help='--speed-map: pymycobot speed settings to measure')
+    ap.add_argument('--save', action='store_true',
+                    help='--speed-map: store the result in hardware.yaml for the bridge')
+    ap.add_argument('--out', help='hardware.yaml path for --save')
     ap.add_argument('--speed-map', action='store_true',
                     help='measure deg/s at several speed settings instead of the sweep test')
     ap.add_argument('--dry-run', action='store_true', help='use a fake arm with --lag')
@@ -105,16 +111,20 @@ def main(argv=None):
         input(f'Joint {a.joint} will swing +/-{a.amp_deg} deg. Keep the arm clear, '
               'hand near power. Enter to start...')
     if a.speed_map:
+        amp = min(max(a.amp_deg, 20.0), 45.0)
+        print(f'Each test moves joint {a.joint} by {amp:.0f} degrees and back.')
         print(f'{"speed":>6} {"deg/s":>8}')
-        rates = []
-        for sp in (10, 25, 50, 75, 100):
-            r = measure_speed(arm, a.joint, min(max(a.amp_deg, 20.0), 40.0), sp)
-            rates.append((sp, r))
+        table = {}
+        for sp in (int(x) for x in a.speeds.split(',')):
+            r = measure_speed(arm, a.joint, amp, sp)
             print(f'{sp:>6} {"-" if r is None else f"{r:.0f}":>8}')
-        good = [r / sp * 100 for sp, r in rates if r]
-        if good:
-            print(f'\nAt speed 100 the arm would do about {np.median(good):.0f} deg/s. Use it as '
-                  'full_speed_deg_s with speed_mode:=auto in the bridge.')
+            if r:
+                table[sp] = round(r, 1)
+        if a.save and len(table) >= 2:
+            path = hardware.update('bridge', {'speed_map': table}, a.out)
+            print(f'\nSaved to {path}. Run the bridge with speed_mode:=auto to use it.')
+        elif len(table) >= 2:
+            print('\nAdd --save to keep this for the bridge (speed_mode:=auto).')
         return
     freqs = [float(x) for x in a.freqs.split(',')]
     print(f'{"Hz":>6} {"amp ratio":>10} {"lag (s)":>9}  note')

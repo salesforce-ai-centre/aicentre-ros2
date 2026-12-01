@@ -16,7 +16,8 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool
 
 from mycobot_bridge.arm_io import FakeArm, RealArm
-from mycobot_bridge.safety import LinkStats, SafetyFilter, auto_speed
+from mycobot_bridge.safety import LinkStats, SafetyFilter, SpeedMap, auto_speed
+from mycobot_core import hardware
 from mycobot_core.kinematics import Arm
 
 URDF = 'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf'
@@ -38,10 +39,18 @@ class RealBridge(Node):
         self.max_read_age = p('max_read_age', 1.0).value  # s: stop if the arm goes unread
         self.speed_mode = p('speed_mode', 'fixed').value  # fixed | auto
         self.full_speed = p('full_speed_deg_s', 0.0).value  # deg/s at speed 100 (probe)
-        if self.speed_mode == 'auto' and self.full_speed <= 0:
-            self.get_logger().warn('speed_mode auto needs full_speed_deg_s (run bridge_probe '
-                                   '--speed-map); using the fixed speed')
-            self.speed_mode = 'fixed'
+        self.speed_map = None
+        if self.speed_mode == 'auto':
+            table = hardware.load().get('bridge', {}).get('speed_map')
+            if table:
+                self.speed_map = SpeedMap(table)
+                self.get_logger().info('auto speed from the measured speed map: ' + ', '.join(
+                    f'{int(k)}->{v:.0f} deg/s' for k, v in sorted(table.items())))
+            elif self.full_speed <= 0:
+                self.get_logger().warn('speed_mode auto needs a speed map (bridge_probe '
+                                       '--speed-map --save) or full_speed_deg_s; using the '
+                                       'fixed speed')
+                self.speed_mode = 'fixed'
 
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
         kin = Arm(urdf)
@@ -149,7 +158,10 @@ class RealBridge(Node):
         speed = self.speed
         if self.speed_mode == 'auto':
             step_deg = float(np.max(np.abs(np.degrees(cmd - prev))))
-            speed = auto_speed(step_deg, 1.0 / self.rate, self.full_speed, self.speed)
+            if self.speed_map is not None:
+                speed = self.speed_map.speed_for(step_deg * self.rate, cap=self.speed)
+            else:
+                speed = auto_speed(step_deg, 1.0 / self.rate, self.full_speed, self.speed)
         t0 = time.monotonic()
         try:
             self.arm.send_angles([math.degrees(v) for v in cmd], speed)

@@ -6,7 +6,7 @@ import pytest
 
 from mycobot_bridge import bridge_probe, calibrate
 from mycobot_bridge.arm_io import FakeArm, require_link
-from mycobot_bridge.safety import LinkStats, SafetyFilter, auto_speed
+from mycobot_bridge.safety import LinkStats, SafetyFilter, SpeedMap, auto_speed
 from mycobot_core import hardware
 
 URDF = os.path.join(os.path.dirname(__file__), '..', '..', 'mycobot_ros2',
@@ -326,6 +326,51 @@ def test_bridge_auto_speed_and_read_decoupling():
         assert calls['reads'] <= 6           # read at ~2 Hz of a 10 Hz loop, not every tick
         speeds = [sp for _, _, sp in node.arm.sent]
         assert speeds and all(5 <= sp <= 100 for sp in speeds) and 30 <= speeds[-1] <= 45
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+# the table measured on the real arm (joint 1): not proportional, and saturating
+MEASURED = {10: 27, 25: 36, 50: 59, 75: 67, 100: 67}
+
+
+def test_speed_map_picks_the_lowest_setting_that_is_fast_enough():
+    m = SpeedMap(MEASURED)
+    assert m.speed_for(10, margin=1.0) == 10          # slower than the slowest measured: floor
+    assert m.speed_for(36, margin=1.0) == 25
+    assert 25 < m.speed_for(48, margin=1.0) < 50       # between two measurements
+    assert m.speed_for(200, margin=1.0) == 75          # beyond the top: first setting at the top
+    assert m.speed_for(60, margin=1.0, cap=40) == 40   # the user's cap wins
+    assert m.rate_at(50) == pytest.approx(59)
+
+
+def test_speed_map_beats_the_linear_guess_on_the_real_table():
+    """A step needing ~28 deg/s: the old linear model chose 54 (twice as fast as needed)."""
+    assert auto_speed(2.8, 0.1, 67.0, cap=100) > 50
+    assert 10 < SpeedMap(MEASURED).speed_for(28.0) < 25   # about 19, not 54
+
+
+def test_speed_map_rejects_too_little_data():
+    with pytest.raises(ValueError):
+        SpeedMap({50: 59})
+
+
+def test_speed_map_is_saved_and_used_by_the_bridge(tmp_path, monkeypatch):
+    hw = tmp_path / 'hw.yaml'
+    hardware.update('bridge', {'speed_map': MEASURED}, hw)
+    monkeypatch.setenv('MYCOBOT_HARDWARE', str(hw))
+    from sensor_msgs.msg import JointState
+    rclpy, node = _bridge(['-p', 'speed_mode:=auto', '-p', 'speed:=100'])
+    try:
+        assert node.speed_map is not None
+        node.arm = FakeArm()
+        node._on_command(JointState(position=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+        for _ in range(6):
+            node._tick()
+        speeds = [sp for _, _, sp in node.arm.sent]
+        # 0.5 rad/s is 28.6 deg/s: about setting 20 on this arm, far below the linear guess of 54
+        assert speeds and 15 <= max(speeds) <= 25
         node.destroy_node()
     finally:
         rclpy.shutdown()

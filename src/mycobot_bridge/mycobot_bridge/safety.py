@@ -92,3 +92,35 @@ class LinkStats:
                f'read avg/max {stat(self.read_ms)}')
         self.send_ms, self.read_ms, self.gaps = [], [], []
         return out
+
+
+class SpeedMap:
+    """The arm's measured speed (deg/s) at pymycobot speed settings, used to pick a setting.
+
+    The settings are not proportional to real speed (the slowest ones are fast, the fastest
+    ones saturate), so a single "deg/s at 100" figure picks badly. This interpolates the
+    measured points instead.
+    """
+
+    def __init__(self, table):
+        pts = sorted((float(k), float(v)) for k, v in table.items() if v)
+        if len(pts) < 2:
+            raise ValueError('a speed map needs at least two measured settings')
+        speeds = np.array([p[0] for p in pts])
+        rates = np.maximum.accumulate([p[1] for p in pts])  # faster settings are never slower
+        keep = np.unique(rates, return_index=True)[1]       # lowest setting per distinct speed
+        self.speeds, self.rates = speeds[keep], rates[keep]
+
+    def rate_at(self, speed):
+        return float(np.interp(speed, self.speeds, self.rates))
+
+    def speed_for(self, deg_s, cap=100, floor=1, margin=1.15):
+        """Lowest setting that moves at least `deg_s` (plus margin), within [floor, cap]."""
+        want = deg_s * margin
+        if want <= self.rates[0]:
+            pick = self.speeds[0]       # even the slowest measured setting is fast enough
+        elif want >= self.rates[-1]:
+            pick = self.speeds[-1]
+        else:
+            pick = np.interp(want, self.rates, self.speeds)
+        return int(min(cap, max(floor, round(float(pick)))))
