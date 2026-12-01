@@ -60,6 +60,13 @@ class XylophoneRobot(Node):
         warning = xl.head_warning(self.head)
         if warning:
             self.get_logger().warn(warning)
+        self.inst = inst
+        air = self.declare_parameter('air_offset', 0.0).value  # m: keep the mallet this high
+        if air:
+            self.get_logger().warn(f'AIR TEST: playing {air * 1000:.0f} mm above the keys')
+            lift = (0.0, 0.0, air)
+            inst = xl.Instrument(inst.first + lift, inst.last + lift, inst.mallet,
+                                 inst.overtravel)
         self.perf = xl.Performer(urdf, inst)
         _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in)
         for w in warns + more:
@@ -107,7 +114,7 @@ class XylophoneRobot(Node):
 
     def _publish_markers(self, tip):
         arr, now = MarkerArray(), time.monotonic()
-        inst = self.perf.inst
+        inst = self.inst
         ux, uy = math.cos(inst.yaw), math.sin(inst.yaw)  # along a bar's long axis
         for i, n in enumerate(xl.BARS):
             x, y, z = inst.pos(n)

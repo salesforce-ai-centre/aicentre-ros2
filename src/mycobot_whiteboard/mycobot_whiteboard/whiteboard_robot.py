@@ -44,6 +44,13 @@ class WhiteboardRobot(Node):
         else:
             self.board = Board.preset(name)
             pen = pen if pen > 0 else PEN_LENGTH
+        air = self.declare_parameter('air_offset', 0.0).value  # m: draw this far above the board
+        self.plan_board = self.board
+        if air:
+            b = self.board
+            self.get_logger().warn(f'AIR TEST: drawing {air * 1000:.0f} mm above the board')
+            self.plan_board = Board(b.origin + b.normal * air, b.x_axis, b.normal,
+                                    b.width, b.height)
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
         self.arm = Arm(urdf, (0, 0, pen), tool_dir=self.board.tool_dir)
         self.get_logger().info(
@@ -78,8 +85,8 @@ class WhiteboardRobot(Node):
 
     def _load(self, spec):
         try:
-            strokes = content.make_strokes(spec, self.board, self.text_height)
-            planner = DrawPlanner(self.arm, self.board, draw_speed=self.draw_speed)
+            strokes = content.make_strokes(spec, self.plan_board, self.text_height)
+            planner = DrawPlanner(self.arm, self.plan_board, draw_speed=self.draw_speed)
             skipped = planner.plan(strokes)
         except Exception as e:  # bad spec or file
             self.get_logger().error(f'cannot draw {spec[:40]!r}: {e}')

@@ -127,3 +127,14 @@ def test_mallet_head_tolerance():
     assert xl.head_warning(0.025, 0.026) and 'neighbouring key' in xl.head_warning()
     assert xl.head_warning(0.012, 0.026) is None
     assert xl.head_warning(0.030, 0.026)  # wider than the key: tolerance clamps at zero
+
+
+def test_air_offset_keeps_the_mallet_above_the_keys(perf):
+    inst = xl.Instrument()
+    lift = (0.0, 0.0, 0.03)
+    high = xl.Performer(URDF, xl.Instrument(inst.first + lift, inst.last + lift))
+    notes, _ = xl.fit_to_range(xl.builtin_song('twinkle'))
+    high.schedule(notes, 60)
+    t, n = high.events[2]
+    tip = high.arm.fk(high.q_at(t))[:3, 3]
+    assert tip[2] == pytest.approx(inst.pos(n)[2] + 0.03 - inst.overtravel, abs=2e-3)
