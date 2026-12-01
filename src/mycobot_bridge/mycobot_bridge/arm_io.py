@@ -76,3 +76,22 @@ class RealArm:
 
     def close(self):
         pass
+
+
+LINK_HELP = """Cannot talk to the arm. Usual causes, in order:
+  1. Another program has the serial port open (a running real_bridge, bridge_probe, calibrate,
+     slider_control, or the stock myCobot software). Check:  sudo fuser -v {port}
+  2. The arm is off, or its controller isn't in the mode that answers serial commands
+     (check the arm's screen / Elephant Robotics docs for 'Transponder' mode).
+  3. Wrong port, or no permission (sudo usermod -aG dialout $USER, then log in again)."""
+
+
+def require_link(arm, port='/dev/ttyAMA0'):
+    """Read the arm's angles once, or exit with advice. Call before anything that moves it."""
+    try:
+        angles = arm.get_angles()
+    except Exception as e:  # serial errors surface here
+        raise SystemExit(f'{LINK_HELP.format(port=port)}\n\nError: {e}')
+    if angles is None:
+        raise SystemExit(f'{LINK_HELP.format(port=port)}\n\nThe arm did not answer.')
+    return angles

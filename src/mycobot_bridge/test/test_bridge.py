@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from mycobot_bridge import bridge_probe, calibrate
-from mycobot_bridge.arm_io import FakeArm
+from mycobot_bridge.arm_io import FakeArm, require_link
 from mycobot_bridge.safety import SafetyFilter
 from mycobot_core import hardware
 
@@ -121,3 +121,32 @@ def test_bridge_stops_after_repeated_serial_faults():
         node.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+class _SilentArm(FakeArm):
+    def get_angles(self):
+        return None
+
+
+class _BrokenPortArm(FakeArm):
+    def get_angles(self):
+        raise OSError('device reports readiness to read but returned no data')
+
+
+def test_require_link_passes_through_a_working_arm():
+    assert require_link(FakeArm(start_deg=[1, 2, 3, 4, 5, 6])) == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize('arm', [_SilentArm(), _BrokenPortArm()])
+def test_require_link_exits_with_advice_when_the_arm_is_unreachable(arm):
+    with pytest.raises(SystemExit) as e:
+        require_link(arm, '/dev/ttyAMA0')
+    assert 'fuser' in str(e.value)
+
+
+def test_calibrate_never_releases_servos_if_the_link_is_bad(monkeypatch):
+    arm = _SilentArm()
+    monkeypatch.setattr(calibrate, 'RealArm', lambda *a: arm)
+    with pytest.raises(SystemExit):
+        calibrate.main(['xylophone', '--urdf', URDF])
+    assert not arm.released

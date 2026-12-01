@@ -10,7 +10,7 @@ import os
 
 import numpy as np
 
-from mycobot_bridge.arm_io import FakeArm, RealArm
+from mycobot_bridge.arm_io import FakeArm, RealArm, require_link
 from mycobot_core import hardware
 from mycobot_core.kinematics import Arm
 
@@ -54,6 +54,7 @@ def main(argv=None):
     length = a.mallet if a.what == 'xylophone' else a.pen
     kin = Arm(urdf, (0.0, 0.0, length))
     arm = FakeArm() if a.dry_run else RealArm(a.port, a.baud)
+    require_link(arm, a.port)  # never go limp on an arm we can't read
 
     arm.release()
     print('Servos released: the arm will go limp. Support it while you position the tip.')

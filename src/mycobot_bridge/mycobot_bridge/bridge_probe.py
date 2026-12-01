@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from mycobot_bridge.arm_io import FakeArm, RealArm
+from mycobot_bridge.arm_io import FakeArm, RealArm, require_link
 
 
 def analyze(t, cmd, act, freq):
@@ -69,6 +69,7 @@ def main(argv=None):
     ap.add_argument('--lag', type=float, default=0.2, help='fake arm time constant (s)')
     a = ap.parse_args(argv)
     arm = FakeArm(tau=a.lag) if a.dry_run else RealArm(a.port, a.baud)
+    require_link(arm, a.port)
     if not a.dry_run:
         input(f'Joint {a.joint} will swing +/-{a.amp_deg} deg. Keep the arm clear, '
               'hand near power. Enter to start...')
