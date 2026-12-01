@@ -166,3 +166,16 @@ def test_calibration_with_measured_middle_key_follows_it():
     straight = xl.Instrument(first, last).pos(xl.BARS[7])
     assert abs(straight[0] - mid[0]) > 0.005  # a two-point straight line would have missed it
     assert inst.raised(0.02).pos(xl.BARS[7])[2] == pytest.approx(0.065)
+
+
+def test_calibrated_row_fit_smooths_a_misplaced_touch():
+    true = xl.Instrument([0.25, 0.2, 0.045], [0.26, -0.2, 0.045])
+    touched = {k + 1: true.points[k].copy() for k in range(15)}
+    touched[8][1] += 0.011
+    cfg = {'first': touched[1].tolist(), 'last': touched[15].tolist(), 'keys': 15,
+           'touched': touched}
+    raw = xl.Instrument.from_hardware({'xylophone': dict(cfg, row_fit='raw')})
+    line = xl.Instrument.from_hardware({'xylophone': dict(cfg, row_fit='line')})
+    bar = xl.BARS[7]
+    assert np.linalg.norm(raw.pos(bar) - true.pos(bar)) > 0.010
+    assert np.linalg.norm(line.pos(bar) - true.pos(bar)) < 0.004

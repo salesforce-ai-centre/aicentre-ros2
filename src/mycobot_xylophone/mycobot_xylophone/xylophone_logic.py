@@ -6,7 +6,7 @@ import re
 import numpy as np
 
 from mycobot_core import hardware
-from mycobot_core.geometry import interpolate_row
+from mycobot_core.geometry import fit_row, interpolate_row
 from mycobot_core.kinematics import Arm
 
 LOWEST, HIGHEST = 84, 108           # MIDI range of the bars (C6..C8)
@@ -124,8 +124,10 @@ class Instrument:
         depth = cfg.get('strike_depth', 0.0)  # touch the key surface until you decide otherwise
         measured = cfg.get('touched')
         if measured and len(measured) >= 2:
-            return cls(mallet=mallet, overtravel=depth,
-                       points=interpolate_row(measured, len(BARS)))
+            degree = {'line': 1, 'curve': 2}.get(cfg.get('row_fit', 'raw'))
+            points = (interpolate_row(measured, len(BARS)) if degree is None
+                      else fit_row(measured, len(BARS), degree))
+            return cls(mallet=mallet, overtravel=depth, points=points)
         return cls(cfg['first'], cfg['last'], mallet, depth)
 
 

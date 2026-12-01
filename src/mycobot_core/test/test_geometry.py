@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from mycobot_core.geometry import interpolate_row
+from mycobot_core.geometry import fit_residual, fit_row, interpolate_row
 
 
 def _row(n=15):
@@ -28,3 +28,26 @@ def test_bad_input_is_rejected():
         interpolate_row({3: [0, 0, 0]})
     with pytest.raises(ValueError):
         interpolate_row({0: [0, 0, 0], 5: [1, 0, 0]})
+
+
+def test_a_fitted_line_ignores_one_badly_placed_touch():
+    pos = _row()
+    touched = {k + 1: pos[k].copy() for k in range(15)}
+    touched[8] = touched[8] + (0.0, 0.011, 0.0)  # one touch 11 mm off
+    smooth = fit_row(touched, 15, 1)
+    assert np.linalg.norm(smooth[7] - pos[7]) < 0.004          # nearly back on the true row
+    assert np.linalg.norm(interpolate_row(touched)[7] - pos[7]) > 0.010  # raw keeps the error
+    assert fit_residual(touched, 1) == pytest.approx(0.011, abs=0.002)
+
+
+def test_a_curve_fit_follows_a_bent_row_that_a_line_cannot():
+    pos = _row()
+    bend = np.array([(k - 7) ** 2 * 0.0002 for k in range(15)])
+    pos[:, 0] += bend
+    touched = {k + 1: pos[k] for k in range(15)}
+    assert fit_residual(touched, 2) < 1e-6 < 0.003 < fit_residual(touched, 1)
+
+
+def test_fit_needs_enough_points():
+    with pytest.raises(ValueError):
+        fit_row({1: [0, 0, 0], 2: [1, 0, 0]}, 15, 2)

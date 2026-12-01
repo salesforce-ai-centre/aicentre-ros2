@@ -3,7 +3,9 @@
     calibrate xylophone --mallet 0.05      lowest key centre, then highest key centre
     calibrate xylophone --touch 1,8,15     also measure the middle key, so uneven spacing or a
                                            bent row is followed instead of assumed
-    calibrate xylophone --touch all        measure every key (most accurate)
+    calibrate xylophone --touch all        measure every key; a line or curve is fitted through
+                                           them so one badly placed touch doesn't skew a key
+                                           (--fit raw|line|curve|auto, default auto)
     calibrate whiteboard --pen 0.10        bottom-left, bottom-right, top-left corners
                                            (labelled as seen from the arm's side)
     calibrate tip --mallet 0.05            live readout of the tool tip, to check distances
@@ -18,7 +20,7 @@ import numpy as np
 
 from mycobot_bridge.arm_io import FakeArm, RealArm, require_link
 from mycobot_core import hardware
-from mycobot_core.geometry import interpolate_row
+from mycobot_core.geometry import fit_residual, fit_row, interpolate_row
 from mycobot_core.kinematics import Arm
 
 URDF = 'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf'
@@ -49,9 +51,9 @@ def xylophone_warnings(first, last, keys=15, key_width=0.026, level_tol=0.015):
     if pitch < key_width:
         out.append(
             f'the end keys are {span * 100:.1f} cm apart, a spacing of {pitch * 1000:.0f} mm, '
-            f'but the keys are {key_width * 1000:.0f} mm wide, so they would overlap. At least '
-            f'{(keys - 1) * key_width * 100:.1f} cm is needed. Were the touched points really '
-            'the centres of the two end keys?')
+            f'which is less than the {key_width * 1000:.0f} mm key width given (--key-width). '
+            'Either the keys are narrower than that, or the arm\'s scale is off; the planner '
+            'uses the positions you measured either way. Check with a ruler.')
     if abs(first[2] - last[2]) > level_tol:
         out.append(f'the two points differ in height by {abs(first[2] - last[2]) * 100:.1f} cm; '
                    'the key tops should be level')
@@ -72,12 +74,26 @@ def row_report(touched):
     pts = {n: np.asarray(touched[n], float) for n in nums}
     lines = [f'  keys {a}-{b}: {np.linalg.norm(pts[b] - pts[a]) / (b - a) * 1000:.1f} mm per key'
              for a, b in zip(nums, nums[1:])]
-    if len(nums) >= 3:
-        a, b = pts[nums[0]], pts[nums[-1]]
+    a, b = pts[nums[0]], pts[nums[-1]]
+    if len(nums) >= 3 and np.linalg.norm(b - a) > 1e-9:
         d = (b - a) / np.linalg.norm(b - a)
         off = [np.linalg.norm((pts[n] - a) - ((pts[n] - a) @ d) * d) for n in nums[1:-1]]
         lines.append(f'  middle keys sit up to {max(off) * 1000:.1f} mm off a straight line')
     return lines
+
+
+def choose_fit(touched, requested='auto', tight=0.006):
+    """Which row model to use: 'raw', 'line' or 'curve'. Returns (name, line_err, curve_err)."""
+    n = len(touched)
+    line = fit_residual(touched, 1) if n >= 3 else None
+    curve = fit_residual(touched, 2) if n >= 4 else None
+    if requested != 'auto':
+        return requested, line, curve
+    if n < 5:
+        return 'raw', line, curve   # too few points to tell touch noise from the real shape
+    if curve is not None and curve < 0.5 * line and line > tight:
+        return 'curve', line, curve  # the row is genuinely bent
+    return 'line', line, curve
 
 
 def unreachable_keys(kin, positions, hover=0.025):
@@ -125,6 +141,8 @@ def main(argv=None):
     ap.add_argument('--keys', type=int, default=15)
     ap.add_argument('--touch', default='1,15',
                     help="xylophone: key numbers to measure, e.g. 1,8,15 or all (1 = lowest)")
+    ap.add_argument('--fit', default='auto', choices=['auto', 'raw', 'line', 'curve'],
+                    help='xylophone: how to turn the measured keys into a row')
     ap.add_argument('--key-width', type=float, default=0.026, help='for the sanity check (m)')
     ap.add_argument('--seconds', type=float, help='tip mode: stop after this long')
     ap.add_argument('--port', default='/dev/ttyAMA0')
@@ -156,12 +174,24 @@ def main(argv=None):
             for n in nums:
                 note = ' (key 1 is the lowest, longest key)' if n == nums[0] else ''
                 touched[n] = record(arm, kin, f'Touch the mallet to the CENTRE of key {n}{note}')
-            pos = interpolate_row(touched, a.keys)
+            fit, line_err, curve_err = choose_fit(touched, a.fit)
+            degree = {'line': 1, 'curve': 2}.get(fit)
+            pos = (interpolate_row(touched, a.keys) if degree is None
+                   else fit_row(touched, a.keys, degree))
             first, last = pos[0].round(4).tolist(), pos[-1].round(4).tolist()
             values = {'first': first, 'last': last, 'keys': a.keys, 'mallet_length': length,
-                      'touched': touched}
+                      'touched': touched, 'row_fit': fit}
             print(f'Key 1 at {first}, key {a.keys} at {last}')
             print('\n'.join(row_report(touched)))
+            if line_err is not None:
+                curve_txt = ('' if curve_err is None
+                             else f'; gentle curve {curve_err * 1000:.1f} mm')
+                print(f'  worst touch vs a best-fit straight line: {line_err * 1000:.1f} mm'
+                      f'{curve_txt}')
+            print(f'  using: {fit}' + {
+                'raw': ' (positions exactly as touched)',
+                'line': ' (a straight line fitted through all the touches)',
+                'curve': ' (a gentle curve fitted through all the touches)'}[fit])
             for w in xylophone_warnings(first, last, a.keys, a.key_width):
                 print(f'WARNING: {w}')
             bad = unreachable_keys(kin, pos)

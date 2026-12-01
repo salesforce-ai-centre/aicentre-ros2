@@ -200,3 +200,13 @@ def test_calibrate_xylophone_measuring_three_keys(tmp_path, monkeypatch):
                     '--touch', '1,8,15'])
     x = hardware.load(out)['xylophone']
     assert sorted(x['touched']) == [1, 8, 15]
+
+
+def test_choose_fit_picks_line_for_noise_and_curve_for_a_real_bend():
+    base = {k + 1: np.array([0.25, 0.2 - 0.4 * k / 14, 0.045]) for k in range(15)}
+    noisy = {k: p + (0, 0.011 if k == 8 else 0, 0) for k, p in base.items()}
+    assert calibrate.choose_fit(noisy)[0] == 'line'
+    bent = {k: p + (0.0002 * (k - 8) ** 2, 0, 0) for k, p in base.items()}
+    assert calibrate.choose_fit(bent)[0] == 'curve'
+    assert calibrate.choose_fit({1: base[1], 8: base[8], 15: base[15]})[0] == 'raw'
+    assert calibrate.choose_fit(noisy, 'raw')[0] == 'raw'
