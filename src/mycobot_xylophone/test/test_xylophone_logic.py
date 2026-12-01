@@ -132,8 +132,7 @@ def test_mallet_head_tolerance():
 
 def test_air_offset_keeps_the_mallet_above_the_keys(perf):
     inst = xl.Instrument()
-    lift = (0.0, 0.0, 0.03)
-    high = xl.Performer(URDF, xl.Instrument(inst.first + lift, inst.last + lift))
+    high = xl.Performer(URDF, inst.raised(0.03))
     notes, _ = xl.fit_to_range(xl.builtin_song('twinkle'))
     high.schedule(notes, 60)
     t, n = high.events[2]
@@ -156,3 +155,14 @@ def test_slow_speed_limit_does_not_stretch_the_song_absurdly(perf):
 def test_scale_song_visits_every_key():
     notes, warns = xl.fit_to_range(xl.builtin_song('scale'))
     assert set(n for _, n, _ in notes) == set(xl.BARS) and not warns
+
+
+def test_calibration_with_measured_middle_key_follows_it():
+    first, mid, last = [0.26, 0.19, 0.045], [0.265, 0.03, 0.045], [0.25, -0.13, 0.045]
+    inst = xl.Instrument.from_hardware({'xylophone': {
+        'first': first, 'last': last, 'keys': 15,
+        'touched': {1: first, 8: mid, 15: last}}})
+    assert inst.pos(xl.BARS[7]) == pytest.approx(mid)
+    straight = xl.Instrument(first, last).pos(xl.BARS[7])
+    assert abs(straight[0] - mid[0]) > 0.005  # a two-point straight line would have missed it
+    assert inst.raised(0.02).pos(xl.BARS[7])[2] == pytest.approx(0.065)

@@ -167,3 +167,36 @@ def test_live_tip_prints_positions():
     kin = calibrate.Arm(URDF, (0, 0, 0.05))
     calibrate.live_tip(FakeArm(), kin, seconds=0.01, out=lines.append, sleep=lambda s: None)
     assert lines and lines[0].startswith('tip  x=')
+
+
+def test_parse_touch():
+    assert calibrate.parse_touch('1,8,15') == [1, 8, 15]
+    assert calibrate.parse_touch('all') == list(range(1, 16))
+    for bad in ('3', '1,1', '0,5', '1,16'):
+        with pytest.raises(ValueError):
+            calibrate.parse_touch(bad)
+
+
+def test_row_report_shows_spacing_and_straightness():
+    touched = {1: [0.25, 0.2, 0.045], 8: [0.26, 0.0, 0.045], 15: [0.25, -0.2, 0.045]}
+    text = '\n'.join(calibrate.row_report(touched))
+    assert 'keys 1-8' in text and 'off a straight line' in text
+
+
+def test_unreachable_keys_flags_a_row_out_of_reach():
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    kin = calibrate.Arm(URDF, (0, 0, 0.05))
+    far = [[0.6, 0.2 - 0.4 * k / 14, 0.045] for k in range(15)]
+    assert len(calibrate.unreachable_keys(kin, far)) >= 10
+
+
+def test_calibrate_xylophone_measuring_three_keys(tmp_path, monkeypatch):
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    monkeypatch.setattr('builtins.input', lambda *_: '')
+    out = tmp_path / 'hw.yaml'
+    calibrate.main(['xylophone', '--dry-run', '--urdf', URDF, '--out', str(out),
+                    '--touch', '1,8,15'])
+    x = hardware.load(out)['xylophone']
+    assert sorted(x['touched']) == [1, 8, 15]

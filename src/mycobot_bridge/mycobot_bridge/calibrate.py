@@ -1,6 +1,9 @@
 """Guided calibration: hand-guide the tool tip to marked points, save them to hardware.yaml.
 
     calibrate xylophone --mallet 0.05      lowest key centre, then highest key centre
+    calibrate xylophone --touch 1,8,15     also measure the middle key, so uneven spacing or a
+                                           bent row is followed instead of assumed
+    calibrate xylophone --touch all        measure every key (most accurate)
     calibrate whiteboard --pen 0.10        bottom-left, bottom-right, top-left corners
                                            (labelled as seen from the arm's side)
     calibrate tip --mallet 0.05            live readout of the tool tip, to check distances
@@ -15,6 +18,7 @@ import numpy as np
 
 from mycobot_bridge.arm_io import FakeArm, RealArm, require_link
 from mycobot_core import hardware
+from mycobot_core.geometry import interpolate_row
 from mycobot_core.kinematics import Arm
 
 URDF = 'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf'
@@ -54,6 +58,50 @@ def xylophone_warnings(first, last, keys=15, key_width=0.026, level_tol=0.015):
     return out
 
 
+def parse_touch(spec, keys=15):
+    """Key numbers to measure, from 'all' or a list like '1,8,15'."""
+    nums = list(range(1, keys + 1)) if spec == 'all' else [int(x) for x in spec.split(',')]
+    if len(set(nums)) < 2 or len(set(nums)) != len(nums) or min(nums) < 1 or max(nums) > keys:
+        raise ValueError(f'--touch needs two or more different key numbers from 1 to {keys}')
+    return nums
+
+
+def row_report(touched):
+    """Spacing and straightness of the measured keys, as lines of text."""
+    nums = sorted(touched)
+    pts = {n: np.asarray(touched[n], float) for n in nums}
+    lines = [f'  keys {a}-{b}: {np.linalg.norm(pts[b] - pts[a]) / (b - a) * 1000:.1f} mm per key'
+             for a, b in zip(nums, nums[1:])]
+    if len(nums) >= 3:
+        a, b = pts[nums[0]], pts[nums[-1]]
+        d = (b - a) / np.linalg.norm(b - a)
+        off = [np.linalg.norm((pts[n] - a) - ((pts[n] - a) @ d) * d) for n in nums[1:-1]]
+        lines.append(f'  middle keys sit up to {max(off) * 1000:.1f} mm off a straight line')
+    return lines
+
+
+def unreachable_keys(kin, positions, hover=0.025):
+    """1-based numbers of keys the arm can't reach with the mallet vertical (hover and strike)."""
+    pos = np.asarray(positions, float)
+    q = np.array([0.0, -0.8, -1.8, 1.0, 1.57, 0.0])
+    mid = len(pos) // 2
+    q, _ = kin.ik(pos[mid] + (0, 0, hover), q, tries=100)
+    bad = []
+    for k in sorted(range(len(pos)), key=lambda k: abs(k - mid)):
+        good = True
+        for dz in (hover, 0.0):
+            target = pos[k] + (0, 0, dz)
+            q2, ok = kin._solve(target, q, 80)
+            if not ok:
+                q2, ok = kin.ik(target, q, tries=5)
+            good &= bool(ok)
+            if ok:
+                q = q2
+        if not good:
+            bad.append(k + 1)
+    return sorted(bad)
+
+
 def live_tip(arm, kin, seconds=None, rate=5.0, out=print, sleep=time.sleep):
     """Print the tool tip position until Ctrl-C (or `seconds`)."""
     end = None if seconds is None else time.monotonic() + seconds
@@ -75,6 +123,8 @@ def main(argv=None):
     ap.add_argument('--mallet', type=float, default=0.05, help='mallet length past flange (m)')
     ap.add_argument('--pen', type=float, default=0.10, help='pen length past flange (m)')
     ap.add_argument('--keys', type=int, default=15)
+    ap.add_argument('--touch', default='1,15',
+                    help="xylophone: key numbers to measure, e.g. 1,8,15 or all (1 = lowest)")
     ap.add_argument('--key-width', type=float, default=0.026, help='for the sanity check (m)')
     ap.add_argument('--seconds', type=float, help='tip mode: stop after this long')
     ap.add_argument('--port', default='/dev/ttyAMA0')
@@ -101,11 +151,23 @@ def main(argv=None):
             live_tip(arm, kin, a.seconds)
             return
         if a.what == 'xylophone':
-            first = record(arm, kin, 'Touch the mallet to the CENTRE of the LOWEST key')
-            last = record(arm, kin, 'Touch the mallet to the CENTRE of the HIGHEST key')
-            values = {'first': first, 'last': last, 'keys': a.keys, 'mallet_length': length}
+            nums = parse_touch(a.touch, a.keys)
+            touched = {}
+            for n in nums:
+                note = ' (key 1 is the lowest, longest key)' if n == nums[0] else ''
+                touched[n] = record(arm, kin, f'Touch the mallet to the CENTRE of key {n}{note}')
+            pos = interpolate_row(touched, a.keys)
+            first, last = pos[0].round(4).tolist(), pos[-1].round(4).tolist()
+            values = {'first': first, 'last': last, 'keys': a.keys, 'mallet_length': length,
+                      'touched': touched}
+            print(f'Key 1 at {first}, key {a.keys} at {last}')
+            print('\n'.join(row_report(touched)))
             for w in xylophone_warnings(first, last, a.keys, a.key_width):
                 print(f'WARNING: {w}')
+            bad = unreachable_keys(kin, pos)
+            if bad:
+                print(f'WARNING: keys {bad} are outside the arm\'s reach with the mallet '
+                      'vertical. Move the xylophone, or play fewer keys.')
         else:
             p0 = record(arm, kin, 'Touch the pen to the BOTTOM-LEFT corner')
             px = record(arm, kin, 'Touch the pen to the BOTTOM-RIGHT corner')

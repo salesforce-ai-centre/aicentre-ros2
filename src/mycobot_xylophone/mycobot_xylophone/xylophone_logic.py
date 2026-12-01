@@ -6,6 +6,7 @@ import re
 import numpy as np
 
 from mycobot_core import hardware
+from mycobot_core.geometry import interpolate_row
 from mycobot_core.kinematics import Arm
 
 LOWEST, HIGHEST = 84, 108           # MIDI range of the bars (C6..C8)
@@ -64,17 +65,33 @@ def bar_length(midi):
 
 
 class Instrument:
-    """Where the keys are: evenly spaced on a straight line from the lowest to highest key.
+    """Where the keys are, as a list of mallet-tip positions (base frame, m), lowest key first.
 
-    `first` and `last` are the mallet-tip positions (base frame, m) touching the centre of the
-    lowest and highest key. The defaults describe the simulated xylophone.
+    By default the keys are evenly spaced on a line from `first` to `last` (the lowest and
+    highest key centres). `points` gives every key position instead, e.g. interpolated from
+    several measured keys. The defaults describe the simulated xylophone.
     """
 
-    def __init__(self, first=None, last=None, mallet=TOOL_OFFSET[2], overtravel=OVERTRAVEL):
-        half = (len(BARS) - 1) / 2 * PITCH
-        self.first = np.array((ROW_X, half, BAR_TOP_Z) if first is None else first, float)
-        self.last = np.array((ROW_X, -half, BAR_TOP_Z) if last is None else last, float)
+    def __init__(self, first=None, last=None, mallet=TOOL_OFFSET[2], overtravel=OVERTRAVEL,
+                 points=None):
+        if points is None:
+            half = (len(BARS) - 1) / 2 * PITCH
+            first = np.array((ROW_X, half, BAR_TOP_Z) if first is None else first, float)
+            last = np.array((ROW_X, -half, BAR_TOP_Z) if last is None else last, float)
+            frac = np.arange(len(BARS))[:, None] / (len(BARS) - 1)
+            points = first + (last - first) * frac
+        self.points = np.asarray(points, float)
+        if self.points.shape != (len(BARS), 3):
+            raise ValueError(f'need {len(BARS)} key positions')
         self.mallet, self.overtravel = float(mallet), float(overtravel)
+
+    @property
+    def first(self):
+        return self.points[0]
+
+    @property
+    def last(self):
+        return self.points[-1]
 
     @property
     def pitch(self):
@@ -87,7 +104,12 @@ class Instrument:
         return math.atan2(d[1], d[0]) + math.pi / 2
 
     def pos(self, midi):
-        return self.first + (self.last - self.first) * BARS.index(midi) / (len(BARS) - 1)
+        return self.points[BARS.index(midi)]
+
+    def raised(self, dz):
+        """The same instrument `dz` metres higher (for air tests)."""
+        return Instrument(mallet=self.mallet, overtravel=self.overtravel,
+                          points=self.points + (0.0, 0.0, dz))
 
     @classmethod
     def from_hardware(cls, hw=None):
@@ -98,9 +120,13 @@ class Instrument:
         if cfg.get('keys', len(BARS)) != len(BARS):
             raise ValueError(f"calibrated for {cfg['keys']} keys but the songs map onto "
                              f'{len(BARS)} (two diatonic octaves, C to C)')
-        # touch the key surface, no extra depth, until you decide the mallet can take more
-        return cls(cfg['first'], cfg['last'], cfg.get('mallet_length', TOOL_OFFSET[2]),
-                   cfg.get('strike_depth', 0.0))
+        mallet = cfg.get('mallet_length', TOOL_OFFSET[2])
+        depth = cfg.get('strike_depth', 0.0)  # touch the key surface until you decide otherwise
+        measured = cfg.get('touched')
+        if measured and len(measured) >= 2:
+            return cls(mallet=mallet, overtravel=depth,
+                       points=interpolate_row(measured, len(BARS)))
+        return cls(cfg['first'], cfg['last'], mallet, depth)
 
 
 # ----------------------------------------------------------------- songs

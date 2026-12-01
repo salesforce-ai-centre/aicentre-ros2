@@ -64,9 +64,7 @@ class XylophoneRobot(Node):
         air = self.declare_parameter('air_offset', 0.0).value  # m: keep the mallet this high
         if air:
             self.get_logger().warn(f'AIR TEST: playing {air * 1000:.0f} mm above the keys')
-            lift = (0.0, 0.0, air)
-            inst = xl.Instrument(inst.first + lift, inst.last + lift, inst.mallet,
-                                 inst.overtravel)
+            inst = inst.raised(air)
         self.perf = xl.Performer(urdf, inst)
         _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in)
         for w in warns + more:
