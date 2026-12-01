@@ -6,7 +6,7 @@ import pytest
 
 from mycobot_bridge import bridge_probe, calibrate
 from mycobot_bridge.arm_io import FakeArm, require_link
-from mycobot_bridge.safety import SafetyFilter
+from mycobot_bridge.safety import LinkStats, SafetyFilter, auto_speed
 from mycobot_core import hardware
 
 URDF = os.path.join(os.path.dirname(__file__), '..', '..', 'mycobot_ros2',
@@ -262,3 +262,70 @@ def test_reach_check_stops_early_when_most_keys_fail():
     kin = calibrate.Arm(URDF, (0, 0, 0.05))
     far = [[0.6, 0.2 - 0.4 * k / 14, 0.045] for k in range(15)]
     assert len(calibrate.unreachable_keys(kin, far, tries=2)) == 6  # gave up, did not test all 15
+
+
+def test_auto_speed_tracks_demand_within_the_cap():
+    assert auto_speed(3.0, 0.1, 100.0, cap=100) == 39           # 30 deg/s of 100, plus margin
+    assert auto_speed(3.0, 0.1, 100.0, cap=25) == 25            # never above the user's cap
+    assert auto_speed(0.0, 0.1, 100.0, cap=100) == 5            # never stalls completely
+    assert auto_speed(3.0, 0.1, 0.0, cap=40) == 40              # unmeasured: stay fixed
+
+
+def test_link_stats_reports_rate_lateness_and_serial_time():
+    st = LinkStats(0.1)
+    for t in (0.0, 0.1, 0.2, 0.5, 0.6):       # one slow gap
+        st.tick(t)
+    st.send_ms += [20.0, 40.0]
+    line = st.summary()
+    assert 'late ticks 1/4' in line and 'send avg/max 30/40 ms' in line and 'read' in line
+    assert st.summary() == ''                 # cleared after reporting
+
+
+def test_fake_arm_speed_limit_and_speed_map_measurement():
+    now = [0.0]
+
+    def clock():
+        return now[0]
+
+    def sleep(dt):
+        now[0] += dt
+    arm = FakeArm(clock=clock, full_speed=120.0)
+    for speed in (25, 50, 100):
+        got = bridge_probe.measure_speed(arm, 0, 30.0, speed, clock=clock, sleep=sleep)
+        assert got == pytest.approx(120.0 * speed / 100, rel=0.08)
+
+
+def _bridge(args):
+    rclpy = pytest.importorskip('rclpy')
+    from ament_index_python.packages import PackageNotFoundError
+    from mycobot_bridge.real_bridge import RealBridge
+    rclpy.init(args=['--ros-args'] + args)
+    try:
+        return rclpy, RealBridge()
+    except PackageNotFoundError:
+        rclpy.shutdown()
+        pytest.skip('mycobot_description not installed')
+
+
+def test_bridge_auto_speed_and_read_decoupling():
+    from sensor_msgs.msg import JointState
+    rclpy, node = _bridge(['-p', 'speed_mode:=auto', '-p', 'full_speed_deg_s:=100.0',
+                           '-p', 'speed:=100', '-p', 'read_hz:=2.0'])
+    try:
+        node.arm = FakeArm()
+        calls = {'reads': 0}
+        real_get = node.arm.get_angles
+
+        def counting():
+            calls['reads'] += 1
+            return real_get()
+        node.arm.get_angles = counting
+        node._on_command(JointState(position=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+        for _ in range(20):
+            node._tick()
+        assert calls['reads'] <= 6           # read at ~2 Hz of a 10 Hz loop, not every tick
+        speeds = [sp for _, _, sp in node.arm.sent]
+        assert speeds and all(5 <= sp <= 100 for sp in speeds) and 30 <= speeds[-1] <= 45
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()

@@ -66,7 +66,9 @@ class XylophoneRobot(Node):
             self.get_logger().warn(f'AIR TEST: playing {air * 1000:.0f} mm above the keys')
             inst = inst.raised(air)
         self.perf = xl.Performer(urdf, inst)
-        _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in)
+        down = self.declare_parameter('strike_down', xl.T_DOWN).value  # s to drop onto a key
+        up = self.declare_parameter('strike_up', xl.T_UP).value        # s to lift off it
+        _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in, t_down=down, t_up=up)
         for w in warns + more:
             self.get_logger().warn(w)
         self.song = os.path.basename(song)

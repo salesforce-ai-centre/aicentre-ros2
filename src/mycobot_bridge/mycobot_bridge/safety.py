@@ -50,3 +50,45 @@ class SafetyFilter:
 
     def at_target(self, target, tol=1e-3):
         return self.pos is not None and np.max(np.abs(self.clamp(target) - self.pos)) < tol
+
+
+def auto_speed(step_deg, dt, full_speed_deg_s, cap, floor=5, margin=1.3):
+    """pymycobot speed (1-100) that just keeps up with a step of `step_deg` every `dt` seconds.
+
+    `full_speed_deg_s` is how fast the arm's fastest joint moves at speed 100, measured with
+    `bridge_probe --speed-map`. `margin` leaves headroom so the arm reaches each point a little
+    early instead of dragging, and `cap` is the user's own limit.
+    """
+    if full_speed_deg_s <= 0:
+        return int(cap)
+    need = step_deg / dt / full_speed_deg_s * 100.0 * margin
+    return int(min(cap, max(floor, round(need))))
+
+
+class LinkStats:
+    """Rolling timing of serial calls and of the control loop itself."""
+
+    def __init__(self, period):
+        self.period = period
+        self.send_ms, self.read_ms, self.gaps = [], [], []
+        self.last_tick = None
+
+    def tick(self, now):
+        if self.last_tick is not None:
+            self.gaps.append(now - self.last_tick)
+        self.last_tick = now
+
+    def summary(self):
+        """One line, then clear. Empty string if nothing was recorded."""
+        if not self.gaps:
+            return ''
+        late = sum(g > 1.5 * self.period for g in self.gaps)
+        eff = len(self.gaps) / max(sum(self.gaps), 1e-9)
+
+        def stat(v):
+            return f'{np.mean(v):.0f}/{np.max(v):.0f} ms' if v else 'n/a'
+        out = (f'link: loop {eff:.1f} Hz (wanted {1 / self.period:.0f}), late ticks '
+               f'{late}/{len(self.gaps)}, send avg/max {stat(self.send_ms)}, '
+               f'read avg/max {stat(self.read_ms)}')
+        self.send_ms, self.read_ms, self.gaps = [], [], []
+        return out

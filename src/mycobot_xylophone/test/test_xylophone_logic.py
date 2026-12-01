@@ -197,3 +197,15 @@ def test_a_holder_that_offsets_the_mallet_sideways_still_plans_accurately(perf):
     old = xl.Instrument.from_hardware({'xylophone': dict(hw['xylophone'], tool_offset=None,
                                                          mallet_length=0.05)})
     assert old.tool.tolist() == [0, 0, 0.05]
+
+
+def test_slower_strike_dips_are_honoured_and_never_overlap(perf):
+    notes, _ = xl.fit_to_range(xl.builtin_song('scale'))
+    perf.schedule(notes, 20, t_down=0.4, t_up=0.5)
+    keys = perf.keys
+    strikes = [(i, k) for i, k in enumerate(keys) if k[0] in {t for t, _ in perf.events}]
+    i, (t, _, _) = strikes[3]
+    assert t - keys[i - 1][0] == pytest.approx(0.4) and keys[i + 1][0] - t == pytest.approx(0.5)
+    assert all(b[0] > a[0] for a, b in zip(keys, keys[1:]))   # time always moves forward
+    with_fast, _ = perf.schedule(notes, 120, t_down=0.4, t_up=0.5)
+    assert with_fast > 1                                      # a fast tempo gets stretched

@@ -9,17 +9,24 @@ import time
 class FakeArm:
     """Stand-in arm: moves toward the last command with a first-order lag `tau` (s)."""
 
-    def __init__(self, start_deg=None, tau=0.0, clock=time.monotonic):
+    def __init__(self, start_deg=None, tau=0.0, clock=time.monotonic, full_speed=None):
         self.state = list(start_deg or [0.0] * 6)
         self.target = list(self.state)
         self.tau, self.clock, self.t = tau, clock, clock()
+        self.full_speed, self.speed = full_speed, 100  # deg/s at speed 100 (None: no limit)
         self.sent, self.stopped, self.released = [], False, False
 
     def _advance(self):
         now = self.clock()
         dt, self.t = now - self.t, now
         k = 1.0 if self.tau <= 0 else 1.0 - math.exp(-dt / self.tau)
-        if not self.stopped:
+        if self.stopped:
+            return
+        if self.full_speed:  # each joint moves toward its target at a speed-limited rate
+            step = self.full_speed * self.speed / 100.0 * dt
+            self.state = [s + max(-step, min(step, g - s))
+                          for s, g in zip(self.state, self.target)]
+        else:
             self.state = [s + (g - s) * k for s, g in zip(self.state, self.target)]
 
     def get_angles(self):
@@ -29,7 +36,7 @@ class FakeArm:
     def send_angles(self, deg, speed):
         self._advance()
         self.stopped = False
-        self.target = list(deg)
+        self.target, self.speed = list(deg), speed
         self.sent.append((self.clock(), list(deg), speed))
 
     def stop(self):

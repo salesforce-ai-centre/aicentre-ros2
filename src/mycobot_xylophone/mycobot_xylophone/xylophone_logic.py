@@ -292,12 +292,12 @@ class Performer:
         # The opening and closing moves don't scale with the tempo, so give them as long as
         # the speed limit needs (otherwise slowing the song could never make them legal).
         first = self.hover[notes[0][1]] if notes else self.home
-        lead = max(count_in, T_DOWN + 1.1 * np.max(np.abs(first - self.home)) / max_vel)
+        lead = max(count_in, self.t_down + 1.1 * np.max(np.abs(first - self.home)) / max_vel)
         events = []
         for beat, n, _ in notes:
             t = lead + beat * spb * scale
-            keys += [(t - T_DOWN, self.hover[n], True), (t, self.strike[n], False),
-                     (t + T_UP, self.hover[n], False)]
+            keys += [(t - self.t_down, self.hover[n], True), (t, self.strike[n], False),
+                     (t + self.t_up, self.hover[n], False)]
             events.append((t, n))
         back = max(0.6, 1.1 * np.max(np.abs(self.home - keys[-1][1])) / max_vel)
         keys.append((keys[-1][0] + back, self.home, True))
@@ -310,8 +310,14 @@ class Performer:
             bad.append((t1, need))
         return keys, events, bad
 
-    def schedule(self, notes, bpm, max_joint_vel=4.0, auto_tempo=True, count_in=1.5):
-        """Plan the performance. Returns (tempo_scale, warnings)."""
+    def schedule(self, notes, bpm, max_joint_vel=4.0, auto_tempo=True, count_in=1.5,
+                 t_down=T_DOWN, t_up=T_UP):
+        """Plan the performance. Returns (tempo_scale, warnings).
+
+        `t_down` and `t_up` are how long (s) the mallet takes to drop onto a key and lift off it.
+        The real arm cannot follow dips shorter than a couple of command periods.
+        """
+        self.t_down, self.t_up = t_down, t_up
         spb, scale, warns = 60.0 / bpm, 1.0, []
         while True:
             keys, events, bad = self._build(notes, spb, count_in, scale, max_joint_vel)

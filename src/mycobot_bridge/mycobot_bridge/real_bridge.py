@@ -6,6 +6,7 @@ Starts in dry_run: no serial port is opened, a fake arm is moved instead.
 """
 import math
 import os
+import time
 
 import numpy as np
 import rclpy
@@ -15,7 +16,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool
 
 from mycobot_bridge.arm_io import FakeArm, RealArm
-from mycobot_bridge.safety import SafetyFilter
+from mycobot_bridge.safety import LinkStats, SafetyFilter, auto_speed
 from mycobot_core.kinematics import Arm
 
 URDF = 'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf'
@@ -32,6 +33,15 @@ class RealBridge(Node):
         max_vel = p('max_joint_vel', 0.5).value         # rad/s, deliberately slow
         self.hold_timeout = p('hold_timeout', 0.5).value
         margin = p('limit_margin', 0.05).value
+        read_hz = p('read_hz', 5.0).value              # angle read-back rate (a serial call)
+        self.read_every = max(1, round(self.rate / max(read_hz, 0.1)))
+        self.max_read_age = p('max_read_age', 1.0).value  # s: stop if the arm goes unread
+        self.speed_mode = p('speed_mode', 'fixed').value  # fixed | auto
+        self.full_speed = p('full_speed_deg_s', 0.0).value  # deg/s at speed 100 (probe)
+        if self.speed_mode == 'auto' and self.full_speed <= 0:
+            self.get_logger().warn('speed_mode auto needs full_speed_deg_s (run bridge_probe '
+                                   '--speed-map); using the fixed speed')
+            self.speed_mode = 'fixed'
 
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
         kin = Arm(urdf)
@@ -44,10 +54,13 @@ class RealBridge(Node):
 
         self.target, self.last_cmd = None, None
         self.estopped, self.warned, self.faults = False, 0.0, 0
+        self.ticks, self.last_actual, self.last_read = 0, None, None
+        self.stats = LinkStats(1.0 / self.rate)
         self.joint_pub = self.create_publisher(JointState, 'joint_states', 10)
         self.create_subscription(JointState, 'arm/command', self._on_command, 10)
         self.create_subscription(Bool, 'arm/estop', self._on_estop, 10)
         self.create_timer(1.0 / self.rate, self._tick)
+        self.create_timer(5.0, self._log_stats)
 
     def _now(self):
         return self.get_clock().now().nanoseconds * 1e-9
@@ -94,30 +107,56 @@ class RealBridge(Node):
             return None
         return None if deg is None else np.radians(deg)
 
-    def _tick(self):
+    def _read_timed(self):
+        t0 = time.monotonic()
         actual = self._read()
-        if actual is not None:
-            msg = JointState()
-            msg.header.stamp = self.get_clock().now().to_msg()
-            msg.name, msg.position = self.names, [float(v) for v in actual]
-            self.joint_pub.publish(msg)
+        self.stats.read_ms.append((time.monotonic() - t0) * 1000)
+        return actual
+
+    def _log_stats(self):
+        line = self.stats.summary()
+        if line and self.target is not None and not self.estopped:
+            self.get_logger().info(line)
+
+    def _tick(self):
+        now = time.monotonic()
+        self.stats.tick(now)
+        if self.ticks % self.read_every == 0:
+            actual = self._read_timed()
+            if actual is not None:
+                self.last_actual, self.last_read = actual, now
+                msg = JointState()
+                msg.header.stamp = self.get_clock().now().to_msg()
+                msg.name, msg.position = self.names, [float(v) for v in actual]
+                self.joint_pub.publish(msg)
+        self.ticks += 1
         if self.estopped or self.target is None:
             return
-        if actual is None:                      # never move blind
-            if self._now() - self.warned > 2.0:
+        if self.last_read is None or now - self.last_read > self.max_read_age:
+            if self._now() - self.warned > 2.0:     # never move blind
                 self.warned = self._now()
                 self.get_logger().warn('cannot read arm angles; not sending commands')
             return
         if self._now() - self.last_cmd > self.hold_timeout:
             return                              # commands went quiet: hold the pose
-        if not self.filter.synced:
-            self.filter.sync(actual)
+        if not self.filter.synced:              # start, or after an e-stop: use a fresh reading
+            fresh = self._read_timed()
+            if fresh is None:
+                return
+            self.filter.sync(fresh)
+        prev = self.filter.pos.copy()
         cmd = self.filter.step(self.target, 1.0 / self.rate)
+        speed = self.speed
+        if self.speed_mode == 'auto':
+            step_deg = float(np.max(np.abs(np.degrees(cmd - prev))))
+            speed = auto_speed(step_deg, 1.0 / self.rate, self.full_speed, self.speed)
+        t0 = time.monotonic()
         try:
-            self.arm.send_angles([math.degrees(v) for v in cmd], self.speed)
+            self.arm.send_angles([math.degrees(v) for v in cmd], speed)
             self.faults = 0
         except Exception as e:
             self._fault('sending angles', e)
+        self.stats.send_ms.append((time.monotonic() - t0) * 1000)
 
     def shutdown(self):
         try:

@@ -54,6 +54,35 @@ def run(arm, joint, amp_deg, freqs, seconds, rate, speed, max_vel, sleep=time.sl
     return results
 
 
+def measure_speed(arm, joint, amp_deg, speed, clock=time.monotonic, sleep=time.sleep,
+                  timeout=15.0, poll=0.02):
+    """deg/s the arm achieves at pymycobot `speed`, from the time between 10% and 90% of a move."""
+    start = arm.get_angles()
+    goal = list(start)
+    goal[joint] = start[joint] + amp_deg
+    arm.send_angles(goal, speed)
+    t0, t10, t90 = clock(), None, None
+    while clock() - t0 < timeout:
+        a = arm.get_angles()
+        if a is not None:
+            frac = (a[joint] - start[joint]) / amp_deg
+            if t10 is None and frac >= 0.1:
+                t10 = clock()
+            if t90 is None and frac >= 0.9:
+                t90 = clock()
+                break
+        sleep(poll)
+    arm.send_angles(list(start), speed)
+    while clock() - t0 < timeout * 2:  # let it come home before the next test
+        a = arm.get_angles()
+        if a is not None and abs(a[joint] - start[joint]) < 0.5:
+            break
+        sleep(poll)
+    if t10 is None or t90 is None or t90 <= t10:
+        return None
+    return 0.8 * amp_deg / (t90 - t10)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--port', default='/dev/ttyAMA0')
@@ -65,6 +94,8 @@ def main(argv=None):
     ap.add_argument('--rate', type=float, default=10.0, help='command rate (Hz)')
     ap.add_argument('--speed', type=int, default=25)
     ap.add_argument('--max-vel', type=float, default=1.0, help='skip faster sweeps (rad/s)')
+    ap.add_argument('--speed-map', action='store_true',
+                    help='measure deg/s at several speed settings instead of the sweep test')
     ap.add_argument('--dry-run', action='store_true', help='use a fake arm with --lag')
     ap.add_argument('--lag', type=float, default=0.2, help='fake arm time constant (s)')
     a = ap.parse_args(argv)
@@ -73,6 +104,18 @@ def main(argv=None):
     if not a.dry_run:
         input(f'Joint {a.joint} will swing +/-{a.amp_deg} deg. Keep the arm clear, '
               'hand near power. Enter to start...')
+    if a.speed_map:
+        print(f'{"speed":>6} {"deg/s":>8}')
+        rates = []
+        for sp in (10, 25, 50, 75, 100):
+            r = measure_speed(arm, a.joint, min(max(a.amp_deg, 20.0), 40.0), sp)
+            rates.append((sp, r))
+            print(f'{sp:>6} {"-" if r is None else f"{r:.0f}":>8}')
+        good = [r / sp * 100 for sp, r in rates if r]
+        if good:
+            print(f'\nAt speed 100 the arm would do about {np.median(good):.0f} deg/s. Use it as '
+                  'full_speed_deg_s with speed_mode:=auto in the bridge.')
+        return
     freqs = [float(x) for x in a.freqs.split(',')]
     print(f'{"Hz":>6} {"amp ratio":>10} {"lag (s)":>9}  note')
     for f, ratio, lag, note in run(arm, a.joint, a.amp_deg, freqs, a.seconds, a.rate,
