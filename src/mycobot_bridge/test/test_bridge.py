@@ -150,3 +150,20 @@ def test_calibrate_never_releases_servos_if_the_link_is_bad(monkeypatch):
     with pytest.raises(SystemExit):
         calibrate.main(['xylophone', '--urdf', URDF])
     assert not arm.released
+
+
+def test_xylophone_warnings_flag_an_impossible_span_and_unlevel_keys():
+    assert calibrate.xylophone_warnings([0.233, 0.190, 0.001], [0.263, -0.133, -0.004])
+    ok = calibrate.xylophone_warnings([0.24, 0.20, 0.045], [0.26, -0.20, 0.046])
+    assert ok == []
+    tilted = calibrate.xylophone_warnings([0.24, 0.20, 0.045], [0.26, -0.20, 0.10])
+    assert any('height' in w for w in tilted)
+
+
+def test_live_tip_prints_positions():
+    lines = []
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    kin = calibrate.Arm(URDF, (0, 0, 0.05))
+    calibrate.live_tip(FakeArm(), kin, seconds=0.01, out=lines.append, sleep=lambda s: None)
+    assert lines and lines[0].startswith('tip  x=')
