@@ -10,9 +10,11 @@ from mycobot_core.kinematics import Arm
 
 LOWEST, HIGHEST = 84, 108           # MIDI range of the bars (C6..C8)
 NATURALS = {0, 2, 4, 5, 7, 9, 11}   # diatonic instrument: no sharps/flats
-PITCH = 0.020                       # bar spacing along base Y (m)
-ROW_X = 0.22                        # x of the bar row in the `base` frame (m)
-BAR_TOP_Z = 0.02                    # height of the bar tops (m)
+PITCH = 0.0292                      # key centre-to-centre (m): (43.5 cm row - 2.6 cm key) / 14
+KEY_WIDTH = 0.026                   # width of one key (m)
+MALLET_HEAD = 0.025                 # width of the mallet head (m)
+ROW_X = 0.24                        # x of the bar row in the `base` frame (m)
+BAR_TOP_Z = 0.045                   # height of the bar tops (m)
 HOVER_CLEAR = 0.025                 # mallet height above the bar while travelling (m)
 OVERTRAVEL = 0.002                  # how far past the bar top the strike goes (m)
 TOOL_OFFSET = (0.0, 0.0, 0.05)      # mallet length beyond the flange (m)
@@ -38,6 +40,22 @@ def parse_note(name):
 def bar_xy(midi):
     i = BARS.index(midi)
     return (ROW_X, ((len(BARS) - 1) / 2 - i) * PITCH)  # low notes on the left (+y)
+
+
+def strike_tolerance(head=MALLET_HEAD, key=KEY_WIDTH):
+    """How far (m) the mallet can be off-centre before its head overhangs the key."""
+    return (key - head) / 2
+
+
+def head_warning(head=MALLET_HEAD, key=KEY_WIDTH, calibration_error=0.003):
+    """A warning string when the head is too wide for the keys, else None."""
+    tol = strike_tolerance(head, key)
+    if tol >= calibration_error:
+        return None
+    return (f'mallet head {head * 1000:.0f} mm on {key * 1000:.0f} mm keys leaves only '
+            f'+/-{max(tol, 0) * 1000:.1f} mm before it touches a neighbouring key; hand '
+            f'calibration is rarely better than +/-{calibration_error * 1000:.0f} mm. A head of '
+            f'{(key - 2 * calibration_error) * 1000:.0f} mm or less is safer')
 
 
 def bar_length(midi):
@@ -223,7 +241,7 @@ class Performer:
             s = self.hover[nb[0]] if nb else seed
             x, y, z = self.inst.pos(n)
             qh, ok1 = self.arm.ik((x, y, z + HOVER_CLEAR), s, tries=300)
-            qs, ok2 = self.arm.ik((x, y, z - self.inst.overtravel), qh)
+            qs, ok2 = self.arm.ik((x, y, z - self.inst.overtravel), qh, tries=300)
             if not (ok1 and ok2):
                 raise RuntimeError(f'bar {note_name(n)} unreachable')
             self.hover[n], self.strike[n] = qh, qs

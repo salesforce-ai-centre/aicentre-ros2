@@ -56,6 +56,10 @@ class XylophoneRobot(Node):
             'calibrated', False).value else xl.Instrument()
         if overtravel >= 0:
             inst.overtravel = overtravel
+        self.head = self.declare_parameter('mallet_head', xl.MALLET_HEAD).value
+        warning = xl.head_warning(self.head)
+        if warning:
+            self.get_logger().warn(warning)
         self.perf = xl.Performer(urdf, inst)
         _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in)
         for w in warns + more:
@@ -113,13 +117,13 @@ class XylophoneRobot(Node):
             L = xl.bar_length(n)
             arr.markers.append(self._marker(
                 i, 'bars', Marker.CUBE, (x, y, z - 0.003),
-                (L, inst.pitch * 0.85, 0.006), rgb, yaw=inst.yaw))
+                (L, xl.KEY_WIDTH, 0.006), rgb, yaw=inst.yaw))
             t = self._marker(i, 'labels', Marker.TEXT_VIEW_FACING,
                              (x - ux * (L / 2 + 0.012), y - uy * (L / 2 + 0.012), z),
                              (0, 0, 0.008), (1, 1, 1))
             t.text = xl.note_name(n)
             arr.markers.append(t)
-        arr.markers.append(self._marker(0, 'tip', Marker.SPHERE, tip, (0.01,) * 3,
+        arr.markers.append(self._marker(0, 'tip', Marker.SPHERE, tip, (self.head,) * 3,
                                         (0.1, 0.9, 0.3), 0.8))
         above = (inst.first + inst.last) / 2 + (0, 0, 0.12)
         t = self._marker(0, 'status', Marker.TEXT_VIEW_FACING, above, (0, 0, 0.02), (1, 1, 1))

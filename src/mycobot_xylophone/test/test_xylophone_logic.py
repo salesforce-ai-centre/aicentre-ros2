@@ -120,3 +120,10 @@ def test_instrument_rejects_wrong_key_count_and_missing_calibration():
                                                    'keys': 25}})
     with pytest.raises(RuntimeError):
         xl.Instrument.from_hardware({})
+
+
+def test_mallet_head_tolerance():
+    assert xl.strike_tolerance(0.025, 0.026) == pytest.approx(0.0005)
+    assert xl.head_warning(0.025, 0.026) and 'neighbouring key' in xl.head_warning()
+    assert xl.head_warning(0.012, 0.026) is None
+    assert xl.head_warning(0.030, 0.026)  # wider than the key: tolerance clamps at zero
