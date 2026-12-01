@@ -93,3 +93,31 @@ def test_calibrate_xylophone_dry_run(tmp_path, monkeypatch):
                     '--mallet', '0.06'])
     x = hardware.load(out)['xylophone']
     assert x['keys'] == 15 and x['mallet_length'] == 0.06 and len(x['first']) == 3
+
+
+class _FlakyArm(FakeArm):
+    """Raises on every command, like a dropped serial link."""
+
+    def send_angles(self, deg, speed):
+        raise OSError('serial port gone')
+
+
+def test_bridge_stops_after_repeated_serial_faults():
+    rclpy = pytest.importorskip('rclpy')
+    from ament_index_python.packages import PackageNotFoundError
+    from mycobot_bridge.real_bridge import RealBridge
+    from sensor_msgs.msg import JointState
+    rclpy.init()
+    try:
+        try:
+            node = RealBridge()
+        except PackageNotFoundError:
+            pytest.skip('mycobot_description not installed')
+        node.arm = _FlakyArm()
+        node._on_command(JointState(position=[0.3, 0.0, 0.0, 0.0, 0.0, 0.0]))
+        for _ in range(5):
+            node._tick()
+        assert node.estopped and node.filter.stopped
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()

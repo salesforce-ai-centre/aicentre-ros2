@@ -28,7 +28,7 @@ class RealBridge(Node):
         dry_run = p('dry_run', True).value
         port, baud = p('port', '/dev/ttyAMA0').value, p('baud', 115200).value
         self.rate = p('rate_hz', 10.0).value
-        self.speed = p('speed', 25).value               # pymycobot speed, 1-100
+        self.speed = min(max(int(p('speed', 25).value), 1), 100)  # pymycobot speed, 1-100
         max_vel = p('max_joint_vel', 0.5).value         # rad/s, deliberately slow
         self.hold_timeout = p('hold_timeout', 0.5).value
         margin = p('limit_margin', 0.05).value
@@ -43,7 +43,7 @@ class RealBridge(Node):
             f'max {max_vel} rad/s, send {self.rate} Hz, speed {self.speed}')
 
         self.target, self.last_cmd = None, None
-        self.estopped, self.warned = False, 0.0
+        self.estopped, self.warned, self.faults = False, 0.0, 0
         self.joint_pub = self.create_publisher(JointState, 'joint_states', 10)
         self.create_subscription(JointState, 'arm/command', self._on_command, 10)
         self.create_subscription(Bool, 'arm/estop', self._on_estop, 10)
@@ -62,19 +62,36 @@ class RealBridge(Node):
         if np.all(np.isfinite(target)):
             self.target, self.last_cmd = target, self._now()
 
-    def _on_estop(self, msg):
-        if msg.data and not self.estopped:
+    def _set_estop(self, on, reason=''):
+        if on and not self.estopped:
             self.estopped = True
             self.filter.estop()
-            self.arm.stop()
-            self.get_logger().error('E-STOP: motion stopped')
-        elif not msg.data and self.estopped:
-            self.estopped = False
+            try:
+                self.arm.stop()
+            except Exception as e:  # the stop itself failing must not hide the reason
+                self.get_logger().error(f'stop command failed: {e}')
+            self.get_logger().error(f'E-STOP: motion stopped{": " + reason if reason else ""}')
+        elif not on and self.estopped:
+            self.estopped, self.faults = False, 0
             self.filter.release()
             self.get_logger().warn('e-stop released; resuming from the arm\'s current pose')
 
+    def _on_estop(self, msg):
+        self._set_estop(msg.data, 'requested on arm/estop')
+
+    def _fault(self, what, err):
+        """A serial or library error: log it and stop after repeated failures."""
+        self.faults += 1
+        self.get_logger().error(f'{what} failed ({self.faults}/3): {err}')
+        if self.faults >= 3:
+            self._set_estop(True, f'{what} kept failing; check the cable, power and port')
+
     def _read(self):
-        deg = self.arm.get_angles()
+        try:
+            deg = self.arm.get_angles()
+        except Exception as e:
+            self._fault('reading arm angles', e)
+            return None
         return None if deg is None else np.radians(deg)
 
     def _tick(self):
@@ -96,7 +113,11 @@ class RealBridge(Node):
         if not self.filter.synced:
             self.filter.sync(actual)
         cmd = self.filter.step(self.target, 1.0 / self.rate)
-        self.arm.send_angles([math.degrees(v) for v in cmd], self.speed)
+        try:
+            self.arm.send_angles([math.degrees(v) for v in cmd], self.speed)
+            self.faults = 0
+        except Exception as e:
+            self._fault('sending angles', e)
 
     def shutdown(self):
         try:

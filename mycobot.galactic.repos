@@ -1,0 +1,6 @@
+# For the Pi: ROS 2 Galactic (Ubuntu 20.04, Python 3.8). Pinned to the commit tested against.
+repositories:
+  mycobot_ros2:
+    type: git
+    url: https://github.com/elephantrobotics/mycobot_ros2.git
+    version: 83d4d10db552edf8940e4d79bec186aeaa880b4a

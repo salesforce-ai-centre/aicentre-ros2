@@ -31,18 +31,22 @@ Note: on newer setuptools the upstream `mycobot_320/mycobot_320/setup.cfg` needs
 the patch is not part of this repo.
 
 ## Pi (the robot)
-ROS 2 is already installed on the Pi.
+The Pi runs ROS 2 **Galactic** (Ubuntu 20.04, Python 3.8) with `pymycobot` 4.0.1. Both are fine:
+the code uses Python 3.8 syntax only, and the 320 Pi URDF is identical on the upstream `galactic`
+and `humble` branches. Keep `pymycobot` at 4.0.1 unless something fails (the upstream node only
+needs 3.6.0 or newer).
 
 ```
-mkdir -p ~/ros2_ws/src && cd ~/ros2_ws
-git clone <this repo> .
-vcs import src < mycobot.repos
-pip install numpy Hershey-Fonts svgpathtools      # plus `chess` for the chess demo
-rosdep install --from-paths src --ignore-src -y
-colcon build --packages-select mycobot_core mycobot_whiteboard mycobot_xylophone
+source /opt/ros/galactic/setup.bash
+git clone <this repo> ~/ros2_ws && cd ~/ros2_ws
+vcs import src < mycobot.galactic.repos        # or: git clone -b galactic <upstream url> src/mycobot_ros2
+sudo apt install python3-numpy python3-yaml
+pip3 install --user mido Hershey-Fonts svgpathtools         # plus `chess` for the chess demo
+colcon build --packages-up-to mycobot_bridge mycobot_xylophone mycobot_whiteboard
+source install/setup.bash
 ```
-
-Update with `git pull && colcon build`. Build only the demos you want.
+Use `ros2 run`, not the launch files, for the demos on the Pi: the launch files also start RViz.
+Update with `git pull && colcon build --packages-up-to ...`.
 
 ## Running on the real arm
 The demos publish `joint_states`. On the arm, remap that to `arm/command` so only
