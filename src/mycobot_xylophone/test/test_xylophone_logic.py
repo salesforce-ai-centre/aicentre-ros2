@@ -209,3 +209,13 @@ def test_slower_strike_dips_are_honoured_and_never_overlap(perf):
     assert all(b[0] > a[0] for a, b in zip(keys, keys[1:]))   # time always moves forward
     with_fast, _ = perf.schedule(notes, 120, t_down=0.4, t_up=0.5)
     assert with_fast > 1                                      # a fast tempo gets stretched
+
+
+@pytest.mark.parametrize('hover', [0.010, 0.015, 0.025])
+def test_hover_height_sets_the_drop_distance(hover):
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    p = xl.Performer(URDF, hover=hover)
+    n = xl.BARS[6]
+    drop = p.arm.fk(p.hover[n])[2, 3] - p.arm.fk(p.strike[n])[2, 3]
+    assert drop == pytest.approx(hover + p.inst.overtravel, abs=1.5e-3)

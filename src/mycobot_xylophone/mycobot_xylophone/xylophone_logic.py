@@ -265,8 +265,9 @@ def _smooth(x):
 class Performer:
     """Builds a timed joint trajectory (keyframes) that strikes a note list."""
 
-    def __init__(self, urdf_path, instrument=None):
+    def __init__(self, urdf_path, instrument=None, hover=HOVER_CLEAR):
         self.inst = instrument or Instrument()
+        self.hover_clear = float(hover)  # how far above the key tops the mallet travels (m)
         self.arm = Arm(urdf_path, tuple(self.inst.tool))
         seed = np.array([0.0, -0.8, -1.8, 1.0, 1.57, 0.0])
         self.hover, self.strike = {}, {}
@@ -278,7 +279,7 @@ class Performer:
             nb = [m for m in self.hover if abs(BARS.index(m) - i) == 1]
             s = self.hover[nb[0]] if nb else seed
             x, y, z = self.inst.pos(n)
-            qh, ok1 = self.arm.ik((x, y, z + HOVER_CLEAR), s, tries=300)
+            qh, ok1 = self.arm.ik((x, y, z + self.hover_clear), s, tries=300)
             qs, ok2 = self.arm.ik((x, y, z - self.inst.overtravel), qh, tries=300)
             if not (ok1 and ok2):
                 raise RuntimeError(f'bar {note_name(n)} unreachable')

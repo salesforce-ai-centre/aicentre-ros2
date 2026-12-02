@@ -65,7 +65,9 @@ class XylophoneRobot(Node):
         if air:
             self.get_logger().warn(f'AIR TEST: playing {air * 1000:.0f} mm above the keys')
             inst = inst.raised(air)
-        self.perf = xl.Performer(urdf, inst)
+        hover = max(self.declare_parameter('hover', xl.HOVER_CLEAR).value, 0.005)  # m above keys
+        self.lead = self.declare_parameter('lead', 0.0).value  # s: send commands this much early
+        self.perf = xl.Performer(urdf, inst, hover=hover)
         down = self.declare_parameter('strike_down', xl.T_DOWN).value  # s to drop onto a key
         up = self.declare_parameter('strike_up', xl.T_UP).value        # s to lift off it
         _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in, t_down=down, t_up=up)
@@ -84,7 +86,7 @@ class XylophoneRobot(Node):
         self.start, self.next_ev = time.monotonic() + 1.0, 0
 
     def _tick(self):
-        t = time.monotonic() - self.start
+        t = time.monotonic() - self.start + self.lead
         if t > self.perf.duration + 1.0:
             if self.loop:
                 self._restart()
