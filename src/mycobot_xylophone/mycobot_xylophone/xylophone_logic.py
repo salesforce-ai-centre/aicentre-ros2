@@ -20,6 +20,8 @@ HOVER_CLEAR = 0.025                 # mallet height above the bar while travelli
 OVERTRAVEL = 0.002                  # how far past the bar top the strike goes (m)
 TOOL_OFFSET = (0.0, 0.0, 0.05)      # mallet length beyond the flange (m)
 T_DOWN, T_UP = 0.08, 0.10           # strike dip durations (s)
+BOW_SWEEP = 0.6                     # how far the base (j1) swings across in the bow (rad)
+BOW_DEPTH = 0.9                     # how far the shoulder and elbow (j2, j3) fold down (rad)
 
 BARS = [n for n in range(LOWEST, HIGHEST + 1) if n % 12 in NATURALS]
 _PC = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}
@@ -168,6 +170,19 @@ def builtin_song(name):
     return _melody(_SONGS[name])
 
 
+def _sweep(names):
+    return ' '.join(f'{note_name(n)}:0.5' for n in names)
+
+
+# glissando-style runs of the mallet across every key (BARS is low -> high)
+_SONGS.update({
+    'sweep_up': _sweep(BARS),
+    'sweep_down': _sweep(BARS[::-1]),
+    'sweep_both': _sweep(BARS + BARS[-2::-1]),
+})
+GLIDES = ('sweep_up', 'sweep_down', 'sweep_both')  # dragged across the keys, not struck
+
+
 def song_names():
     return list(_SONGS)
 
@@ -265,7 +280,7 @@ def _smooth(x):
 class Performer:
     """Builds a timed joint trajectory (keyframes) that strikes a note list."""
 
-    def __init__(self, urdf_path, instrument=None, hover=HOVER_CLEAR):
+    def __init__(self, urdf_path, instrument=None, hover=HOVER_CLEAR, bow=True):
         self.inst = instrument or Instrument()
         self.hover_clear = float(hover)  # how far above the key tops the mallet travels (m)
         self.arm = Arm(urdf_path, tuple(self.inst.tool))
@@ -285,25 +300,61 @@ class Performer:
                 raise RuntimeError(f'bar {note_name(n)} unreachable')
             self.hover[n], self.strike[n] = qh, qs
         self.home = self.hover[BARS[mid]]
+        # Finale: stand the arm straight up, then sweep down and across like an arm taking a
+        # bow (base swings round while shoulder and elbow fold), and back up. j5 and j6 stay
+        # at 0 / their playing value, so the mallet never swings in towards the arm.
+        self.bow = bow
+        self.stand = np.zeros(6)
+        self.stand[5] = self.home[5]
+        self.bow_path = []
+        for f in (0.45, 1.0):  # halfway through the sweep, then the bottom of the bow
+            q = self.stand.copy()
+            q[0], q[1], q[2] = BOW_SWEEP * f, -BOW_DEPTH * f, -BOW_DEPTH * f * f
+            self.bow_path.append(q)
         self.keys, self.events, self.times = [], [], []
 
-    def _build(self, notes, spb, count_in, scale, max_vel):
+    def _build(self, notes, spb, count_in, scale, max_vel, glide=False):
         """Keyframes (t, q) and strike events; returns violations of joint speed."""
-        keys = [(0.0, self.home, False)]  # third item: is a travel segment ending here
+        start = self.stand if self.bow else self.home  # a looped song restarts from the bow
+        keys = [(0.0, start, False, False)]  # 3rd: travel segment ends here, 4th: it is a glide
         # The opening and closing moves don't scale with the tempo, so give them as long as
         # the speed limit needs (otherwise slowing the song could never make them legal).
         first = self.hover[notes[0][1]] if notes else self.home
-        lead = max(count_in, self.t_down + 1.1 * np.max(np.abs(first - self.home)) / max_vel)
+        lead = max(count_in, self.t_down + 1.1 * np.max(np.abs(first - start)) / max_vel)
         events = []
-        for beat, n, _ in notes:
+        for i, (beat, n, _) in enumerate(notes):
             t = lead + beat * spb * scale
-            keys += [(t - self.t_down, self.hover[n], True), (t, self.strike[n], False),
-                     (t + self.t_up, self.hover[n], False)]
+            if glide:
+                # drop onto the first key, drag across the rest without lifting, then lift off
+                if i == 0:
+                    keys.append((t - self.t_down, self.hover[n], True, False))
+                keys.append((t, self.strike[n], i > 0, i > 0))
+                if i == len(notes) - 1:
+                    keys.append((t + self.t_up, self.hover[n], False, False))
+            else:
+                keys += [(t - self.t_down, self.hover[n], True, False),
+                         (t, self.strike[n], False, False),
+                         (t + self.t_up, self.hover[n], False, False)]
             events.append((t, n))
-        back = max(0.6, 1.1 * np.max(np.abs(self.home - keys[-1][1])) / max_vel)
-        keys.append((keys[-1][0] + back, self.home, True))
+        def move(q, pause=0.0, floor=0.6):
+            t, last = keys[-1][0], keys[-1][1]
+            dt = max(floor, 1.1 * np.max(np.abs(q - last)) / max_vel)
+            keys.append((t + dt, q, True, False))
+            if pause:
+                keys.append((t + dt + pause, q, False, False))
+
+        if self.bow:
+            move(self.stand, 0.4)
+            for q in self.bow_path:
+                move(q, 0.0, floor=0.7)
+            keys.append((keys[-1][0] + 0.6, keys[-1][1], False, False))  # hold at the bottom
+            for q in self.bow_path[-2::-1] + [self.stand]:
+                move(q, 0.0, floor=0.7)
+            keys.append((keys[-1][0] + 0.8, keys[-1][1], False, False))
+        else:
+            move(self.home)
         bad = []
-        for (t0, q0, _), (t1, q1, travel) in zip(keys, keys[1:]):
+        for (t0, q0, *_), (t1, q1, travel, _) in zip(keys, keys[1:]):
             if not travel:
                 continue
             dt = t1 - t0
@@ -312,16 +363,18 @@ class Performer:
         return keys, events, bad
 
     def schedule(self, notes, bpm, max_joint_vel=4.0, auto_tempo=True, count_in=1.5,
-                 t_down=T_DOWN, t_up=T_UP):
+                 t_down=T_DOWN, t_up=T_UP, glide=False):
         """Plan the performance. Returns (tempo_scale, warnings).
 
         `t_down` and `t_up` are how long (s) the mallet takes to drop onto a key and lift off it.
         The real arm cannot follow dips shorter than a couple of command periods.
+        With `glide` the mallet touches down on the first note and is dragged across the
+        rest at constant speed between keys, sounding each as it passes.
         """
         self.t_down, self.t_up = t_down, t_up
         spb, scale, warns = 60.0 / bpm, 1.0, []
         while True:
-            keys, events, bad = self._build(notes, spb, count_in, scale, max_joint_vel)
+            keys, events, bad = self._build(notes, spb, count_in, scale, max_joint_vel, glide)
             worst = max([need for _, need in bad if need > max_joint_vel], default=0)
             if not worst:
                 break
@@ -346,5 +399,6 @@ class Performer:
         if t >= self.times[-1]:
             return self.keys[-1][1]
         i = bisect.bisect_right(self.times, t) - 1
-        (t0, q0, _), (t1, q1, _) = self.keys[i], self.keys[i + 1]
-        return q0 + (q1 - q0) * _smooth((t - t0) / (t1 - t0))
+        (t0, q0, *_), (t1, q1, _, glide) = self.keys[i], self.keys[i + 1]
+        x = (t - t0) / (t1 - t0)
+        return q0 + (q1 - q0) * (x if glide else _smooth(x))

@@ -147,7 +147,7 @@ def test_slow_speed_limit_does_not_stretch_the_song_absurdly(perf):
     assert scale < 2 and not any('exceed' in w for w in warns)
     # every travel segment, including the first and last, respects the cap
     keys = perf.keys
-    for (t0, q0, _), (t1, q1, travel) in zip(keys, keys[1:]):
+    for (t0, q0, *_), (t1, q1, travel, _) in zip(keys, keys[1:]):
         if travel:
             assert np.max(np.abs(q1 - q0)) / (t1 - t0) <= 0.5 + 1e-9
 
@@ -204,7 +204,7 @@ def test_slower_strike_dips_are_honoured_and_never_overlap(perf):
     perf.schedule(notes, 20, t_down=0.4, t_up=0.5)
     keys = perf.keys
     strikes = [(i, k) for i, k in enumerate(keys) if k[0] in {t for t, _ in perf.events}]
-    i, (t, _, _) = strikes[3]
+    i, (t, *_) = strikes[3]
     assert t - keys[i - 1][0] == pytest.approx(0.4) and keys[i + 1][0] - t == pytest.approx(0.5)
     assert all(b[0] > a[0] for a, b in zip(keys, keys[1:]))   # time always moves forward
     with_fast, _ = perf.schedule(notes, 120, t_down=0.4, t_up=0.5)
@@ -219,3 +219,39 @@ def test_hover_height_sets_the_drop_distance(hover):
     n = xl.BARS[6]
     drop = p.arm.fk(p.hover[n])[2, 3] - p.arm.fk(p.strike[n])[2, 3]
     assert drop == pytest.approx(hover + p.inst.overtravel, abs=1.5e-3)
+
+
+@pytest.mark.parametrize('name', ['sweep_up', 'sweep_down', 'sweep_both'])
+def test_sweeps_cover_every_key(name):
+    notes = xl.builtin_song(name)
+    assert set(n for _, n, _ in notes) == set(xl.BARS)
+    pitches = [n for _, n, _ in notes]
+    if name == 'sweep_up':
+        assert pitches == xl.BARS
+    if name == 'sweep_down':
+        assert pitches == xl.BARS[::-1]
+    if name == 'sweep_both':
+        assert pitches[0] == pitches[-1] == xl.BARS[0] and max(pitches) == xl.BARS[-1]
+
+
+def test_bow_keeps_j6_and_clears_keys(perf):
+    perf.schedule(xl.builtin_song('sweep_both'), 90, glide=True)
+    qs = [k[1] for k in perf.keys]
+    assert all(q[5] == perf.home[5] for q in qs[-6:])
+    assert np.allclose(perf.keys[-1][1], perf.stand)
+    for t in np.linspace(perf.times[-8], perf.times[-1], 300):
+        tip = perf.arm.fk(perf.q_at(t))[:3, 3]
+        assert tip[2] > 0.15, (t, tip)  # well clear of the keys all the way through
+
+
+def test_glide_drags_across_keys_without_lifting(perf):
+    notes = xl.builtin_song('sweep_up')
+    perf.schedule(notes, 90, glide=True)
+    ts = [t for t, _ in perf.events]
+    z = [perf.arm.fk(perf.q_at(t))[2, 3] for t in np.linspace(ts[0], ts[-1], 300)]
+    assert max(z) - min(z) < 0.006            # stays on the keys, no dips between them
+    # moving at a steady pace through the middle keys (no stop at each one)
+    mid = (ts[6] + ts[7]) / 2
+    q = [perf.q_at(mid + d) for d in (-0.01, 0.0, 0.01)]
+    assert np.linalg.norm(q[2] - q[1]) == pytest.approx(np.linalg.norm(q[1] - q[0]), rel=0.2)
+    assert [n for _, n in perf.events] == xl.BARS

@@ -14,7 +14,7 @@ def generate_launch_description():
                          'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf')
     rviz = os.path.join(get_package_share_directory('mycobot_xylophone'), 'config/xylophone.rviz')
     args = [DeclareLaunchArgument('song', default_value='twinkle',
-                                  description='twinkle | ode_to_joy | mary_lamb | path/to.mid'),
+                                  description='twinkle | ode_to_joy | mary_lamb | sweep_up | sweep_down | sweep_both | path/to.mid'),
             DeclareLaunchArgument('bpm', default_value='0.0',
                                   description="0 = the song's own tempo (90 for built-ins)"),
             DeclareLaunchArgument('transpose', default_value='0',
@@ -26,6 +26,8 @@ def generate_launch_description():
                                   description='rad/s limit when planning (lower for the arm)'),
             DeclareLaunchArgument('track', default_value='-1',
                                   description='MIDI track index, -1 = guess the melody'),
+            DeclareLaunchArgument('bow', default_value='true',
+                                  description='stand up straight and bow after the song'),
             DeclareLaunchArgument('audio', default_value='true')]
     return LaunchDescription(args + [
         Node(package='robot_state_publisher', executable='robot_state_publisher',
@@ -42,6 +44,7 @@ def generate_launch_description():
                                                        value_type=bool),
                           'max_joint_vel': ParameterValue(LaunchConfiguration('max_joint_vel'),
                                                           value_type=float),
+                          'bow': ParameterValue(LaunchConfiguration('bow'), value_type=bool),
                           'track': ParameterValue(LaunchConfiguration('track'),
                                                   value_type=int)}]),
         Node(package='mycobot_xylophone', executable='xylophone_audio', output='screen',
