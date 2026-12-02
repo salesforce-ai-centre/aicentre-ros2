@@ -374,3 +374,14 @@ def test_speed_map_is_saved_and_used_by_the_bridge(tmp_path, monkeypatch):
         node.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+def test_link_stats_counts_steps_slower_than_the_arm_can_move():
+    st = LinkStats(0.1)
+    st.tick(0.0)
+    st.tick(0.1)
+    for slow in (True, True, False, False):
+        st.note_step(slow)
+    assert '50% of moving steps slower' in st.summary()
+    st.tick(0.2)
+    assert 'moving steps' not in st.summary()

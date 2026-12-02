@@ -46,6 +46,9 @@ class RealBridge(Node):
                 self.speed_map = SpeedMap(table)
                 self.get_logger().info('auto speed from the measured speed map: ' + ', '.join(
                     f'{int(k)}->{v:.0f} deg/s' for k, v in sorted(table.items())))
+                self.get_logger().info(
+                    f'the arm cannot move slower than about {self.speed_map.rates[0]:.0f} deg/s; '
+                    'slower parts of a plan are done as short moves and pauses')
             elif self.full_speed <= 0:
                 self.get_logger().warn('speed_mode auto needs a speed map (bridge_probe '
                                        '--speed-map --save) or full_speed_deg_s; using the '
@@ -159,7 +162,10 @@ class RealBridge(Node):
         if self.speed_mode == 'auto':
             step_deg = float(np.max(np.abs(np.degrees(cmd - prev))))
             if self.speed_map is not None:
-                speed = self.speed_map.speed_for(step_deg * self.rate, cap=self.speed)
+                need = step_deg * self.rate
+                if step_deg > 0.05:
+                    self.stats.note_step(need < 0.8 * self.speed_map.rates[0])
+                speed = self.speed_map.speed_for(need, cap=self.speed)
             else:
                 speed = auto_speed(step_deg, 1.0 / self.rate, self.full_speed, self.speed)
         t0 = time.monotonic()

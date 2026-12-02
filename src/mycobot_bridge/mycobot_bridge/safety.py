@@ -71,7 +71,12 @@ class LinkStats:
     def __init__(self, period):
         self.period = period
         self.send_ms, self.read_ms, self.gaps = [], [], []
+        self.moving, self.slow = 0, 0   # moving steps, and those below the arm's minimum speed
         self.last_tick = None
+
+    def note_step(self, below_arm_minimum):
+        self.moving += 1
+        self.slow += bool(below_arm_minimum)
 
     def tick(self, now):
         if self.last_tick is not None:
@@ -90,7 +95,11 @@ class LinkStats:
         out = (f'link: loop {eff:.1f} Hz (wanted {1 / self.period:.0f}), late ticks '
                f'{late}/{len(self.gaps)}, send avg/max {stat(self.send_ms)}, '
                f'read avg/max {stat(self.read_ms)}')
+        if self.moving:
+            out += (f', {100 * self.slow / self.moving:.0f}% of moving steps slower than the '
+                    "arm's minimum speed")
         self.send_ms, self.read_ms, self.gaps = [], [], []
+        self.moving = self.slow = 0
         return out
 
 
