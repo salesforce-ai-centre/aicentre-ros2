@@ -71,8 +71,10 @@ class XylophoneRobot(Node):
                                  bow=self.declare_parameter('bow', True).value)
         down = self.declare_parameter('strike_down', xl.T_DOWN).value  # s to drop onto a key
         up = self.declare_parameter('strike_up', xl.T_UP).value        # s to lift off it
+        settle = self.declare_parameter('settle', 0.0).value  # s to hold at hover around a strike
+        arc = self.declare_parameter('travel_lift', 0.0).value  # m of extra lift on long moves
         _, more = self.perf.schedule(notes, bpm, vmax, count_in=count_in, t_down=down, t_up=up,
-                                       glide=song in xl.GLIDES)
+                                     glide=song in xl.GLIDES, settle=settle, travel_lift=arc)
         for w in warns + more:
             self.get_logger().warn(w)
         self.song = os.path.basename(song)

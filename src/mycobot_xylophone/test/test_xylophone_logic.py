@@ -255,3 +255,44 @@ def test_glide_drags_across_keys_without_lifting(perf):
     q = [perf.q_at(mid + d) for d in (-0.01, 0.0, 0.01)]
     assert np.linalg.norm(q[2] - q[1]) == pytest.approx(np.linalg.norm(q[1] - q[0]), rel=0.2)
     assert [n for _, n in perf.events] == xl.BARS
+
+
+def _tip_heights(perf, t0, t1, steps=60):
+    return [perf.arm.fk(perf.q_at(t))[2, 3] for t in np.linspace(t0, t1, steps)]
+
+
+def test_settle_holds_still_at_hover_before_and_after_every_strike(perf):
+    notes, _ = xl.fit_to_range(xl.builtin_song('scale'))
+    perf.schedule(notes, 30, max_joint_vel=0.5, settle=0.2)
+    t, n = perf.events[5]
+    hover_z = perf.arm.fk(perf.hover[n])[2, 3]
+    for dt in (-0.05 - perf.t_down - 0.15, perf.t_up + 0.05 + 0.1):   # inside the settle windows
+        assert perf.arm.fk(perf.q_at(t + dt))[2, 3] == pytest.approx(hover_z, abs=1e-3)
+    bare = perf.schedule(notes, 30, max_joint_vel=0.5)[0]
+    assert perf.schedule(notes, 30, max_joint_vel=0.5, settle=0.2)[0] >= bare
+
+
+def test_arc_lifts_long_moves_but_leaves_short_ones_level(perf):
+    far = [(0.0, xl.BARS[0], 1.0), (8.0, xl.BARS[14], 1.0), (16.0, xl.BARS[13], 1.0)]
+    perf.schedule(far, 60, max_joint_vel=0.5, t_down=0.2, t_up=0.25, travel_lift=0.02)
+    (t_a, _), (t_b, n_b) = perf.events[0], perf.events[1]
+    hover_z = perf.arm.fk(perf.hover[n_b])[2, 3]
+    peak = max(_tip_heights(perf, t_a + perf.t_up, t_b - perf.t_down))
+    assert peak > hover_z + 0.012 and peak < hover_z + 0.03       # clearly lifted, not wild
+    near = perf.events[1], perf.events[2]
+    flat = _tip_heights(perf, near[0][0] + perf.t_up, near[1][0] - perf.t_down)
+    assert max(flat) - min(flat) < 0.002                           # neighbouring keys: level
+
+
+def test_peak_speed_not_just_average_stays_within_the_limit(perf):
+    """Travel between keys must respect the cap at its fastest moment, not just on average."""
+    notes, _ = xl.fit_to_range(xl.builtin_song('twinkle'))
+    perf.schedule(notes, 60, max_joint_vel=0.5)
+    dt = 0.02
+    ts = np.arange(0, perf.duration, dt)
+    qs = np.array([perf.q_at(t) for t in ts])
+    in_strike = [any(e[0] - perf.t_down - dt <= t <= e[0] + perf.t_up for e in perf.events)
+                 for t in ts[:-1]]          # dips are exempt: they have to be quick
+    speeds = [np.max(np.abs(b - a)) / dt for a, b, skip in zip(qs, qs[1:], in_strike)
+              if not skip]
+    assert max(speeds) <= 0.5 * 1.02

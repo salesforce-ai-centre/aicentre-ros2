@@ -20,6 +20,7 @@ HOVER_CLEAR = 0.025                 # mallet height above the bar while travelli
 OVERTRAVEL = 0.002                  # how far past the bar top the strike goes (m)
 TOOL_OFFSET = (0.0, 0.0, 0.05)      # mallet length beyond the flange (m)
 T_DOWN, T_UP = 0.08, 0.10           # strike dip durations (s)
+PEAK = 1.5                          # a smoothstep move peaks at 1.5x its average speed
 BOW_SWEEP = 0.6                     # how far the base (j1) swings across in the bow (rad)
 BOW_DEPTH = 0.9                     # how far the shoulder and elbow (j2, j3) fold down (rad)
 
@@ -311,7 +312,10 @@ class Performer:
             q = self.stand.copy()
             q[0], q[1], q[2] = BOW_SWEEP * f, -BOW_DEPTH * f, -BOW_DEPTH * f * f
             self.bow_path.append(q)
-        self.keys, self.events, self.times = [], [], []
+        self.keys, self.events, self.times, self.via = [], [], [], {}
+        self._via, self._arcs = {}, {}
+        self.settle = self.travel_lift = 0.0
+        self.t_down, self.t_up = T_DOWN, T_UP
 
     def _build(self, notes, spb, count_in, scale, max_vel, glide=False):
         """Keyframes (t, q) and strike events; returns violations of joint speed."""
@@ -320,8 +324,10 @@ class Performer:
         # The opening and closing moves don't scale with the tempo, so give them as long as
         # the speed limit needs (otherwise slowing the song could never make them legal).
         first = self.hover[notes[0][1]] if notes else self.home
-        lead = max(count_in, self.t_down + 1.1 * np.max(np.abs(first - start)) / max_vel)
-        events = []
+        lead = max(count_in, self.t_down + self.settle
+                   + 1.1 * PEAK * np.max(np.abs(first - start)) / max_vel)
+        events, prev_n = [], None
+        self._via = {}  # key index -> intermediate poses of the move ending there
         for i, (beat, n, _) in enumerate(notes):
             t = lead + beat * spb * scale
             if glide:
@@ -332,13 +338,21 @@ class Performer:
                 if i == len(notes) - 1:
                     keys.append((t + self.t_up, self.hover[n], False, False))
             else:
-                keys += [(t - self.t_down, self.hover[n], True, False),
-                         (t, self.strike[n], False, False),
-                         (t + self.t_up, self.hover[n], False, False)]
+                keys.append((t - self.t_down - self.settle, self.hover[n], True, False))
+                arc = self._arc(prev_n, n) if prev_n is not None else []
+                if arc:
+                    self._via[len(keys) - 1] = arc
+                if self.settle:  # hold still over the key before dropping
+                    keys.append((t - self.t_down, self.hover[n], False, False))
+                keys.append((t, self.strike[n], False, False))
+                keys.append((t + self.t_up, self.hover[n], False, False))
+                if self.settle:  # and again after lifting, before moving sideways
+                    keys.append((t + self.t_up + self.settle, self.hover[n], False, False))
+                prev_n = n
             events.append((t, n))
         def move(q, pause=0.0, floor=0.6):
             t, last = keys[-1][0], keys[-1][1]
-            dt = max(floor, 1.1 * np.max(np.abs(q - last)) / max_vel)
+            dt = max(floor, 1.1 * PEAK * np.max(np.abs(q - last)) / max_vel)
             keys.append((t + dt, q, True, False))
             if pause:
                 keys.append((t + dt + pause, q, False, False))
@@ -354,16 +368,42 @@ class Performer:
         else:
             move(self.home)
         bad = []
-        for (t0, q0, *_), (t1, q1, travel, _) in zip(keys, keys[1:]):
+        for i, ((t0, q0, *_), (t1, q1, travel, glide)) in enumerate(zip(keys, keys[1:])):
             if not travel:
                 continue
             dt = t1 - t0
-            need = np.max(np.abs(q1 - q0)) / dt if dt > 1e-3 else np.inf
+            pts = [q0, *self._via.get(i + 1, []), q1]
+            steps = np.max([np.max(np.abs(b - a)) for a, b in zip(pts, pts[1:])])
+            # fastest moment: a smoothstep ease peaks at PEAK x the average, a glide is constant
+            need = ((1.0 if glide else PEAK) * steps * (len(pts) - 1) / dt
+                    if dt > 1e-3 else np.inf)
             bad.append((t1, need))
         return keys, events, bad
 
+    def _arc(self, a, b):
+        """Pose(s) that lift the middle of a long move between keys `a` and `b` higher.
+
+        Over short distances the mallet just travels at hover height. Over long ones it rises
+        up to `travel_lift` metres more, so a late lift or a shortcut still clears the keys.
+        """
+        key = (a, b, self.travel_lift, self.hover_clear)
+        if key not in self._arcs:
+            pa, pb = self.inst.pos(a), self.inst.pos(b)
+            dist = float(np.linalg.norm(pb - pa))
+            self._arcs[key] = []
+            if self.travel_lift > 0 and dist > 0.06:
+                extra = min(self.travel_lift, 0.15 * dist)
+                mid = (pa + pb) / 2 + (0.0, 0.0, self.hover_clear + extra)
+                seed = (self.hover[a] + self.hover[b]) / 2
+                q, ok = self.arm._solve(mid, seed, 80)
+                if not ok:
+                    q, ok = self.arm.ik(mid, seed, tries=30)
+                if ok:
+                    self._arcs[key] = [q]
+        return self._arcs[key]
+
     def schedule(self, notes, bpm, max_joint_vel=4.0, auto_tempo=True, count_in=1.5,
-                 t_down=T_DOWN, t_up=T_UP, glide=False):
+                 t_down=T_DOWN, t_up=T_UP, glide=False, settle=0.0, travel_lift=0.0):
         """Plan the performance. Returns (tempo_scale, warnings).
 
         `t_down` and `t_up` are how long (s) the mallet takes to drop onto a key and lift off it.
@@ -372,6 +412,7 @@ class Performer:
         rest at constant speed between keys, sounding each as it passes.
         """
         self.t_down, self.t_up = t_down, t_up
+        self.settle, self.travel_lift = float(settle), float(travel_lift)
         spb, scale, warns = 60.0 / bpm, 1.0, []
         while True:
             keys, events, bad = self._build(notes, spb, count_in, scale, max_joint_vel, glide)
@@ -385,7 +426,7 @@ class Performer:
             scale *= 1.1
         if scale > 1.0:
             warns.append(f'tempo slowed x{scale:.2f} to respect joint speed limit')
-        self.keys, self.events = keys, events
+        self.keys, self.events, self.via = keys, events, dict(self._via)
         self.times = [k[0] for k in keys]
         return scale, warns
 
@@ -401,4 +442,8 @@ class Performer:
         i = bisect.bisect_right(self.times, t) - 1
         (t0, q0, *_), (t1, q1, _, glide) = self.keys[i], self.keys[i + 1]
         x = (t - t0) / (t1 - t0)
-        return q0 + (q1 - q0) * (x if glide else _smooth(x))
+        u = x if glide else _smooth(x)
+        pts = [q0, *self.via.get(i + 1, []), q1]  # poses on the way, e.g. the top of an arc
+        pos = u * (len(pts) - 1)
+        j = min(int(pos), len(pts) - 2)
+        return pts[j] + (pts[j + 1] - pts[j]) * (pos - j)
