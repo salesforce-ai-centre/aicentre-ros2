@@ -67,6 +67,16 @@ def bar_length(midi):
     return 0.075 - 0.045 * BARS.index(midi) / (len(BARS) - 1)
 
 
+def sim_instrument(row_x=None, tool=None):
+    """The simulated xylophone, optionally `row_x` metres out from the base and with a tool offset
+    `tool` (x, y, z in the wrist frame; a mallet sticking out sideways for the hammer style)."""
+    kw = {} if tool is None else {'tool': tool}
+    if row_x is None or row_x <= 0:
+        return Instrument(**kw)
+    half = (len(BARS) - 1) / 2 * PITCH
+    return Instrument((row_x, half, BAR_TOP_Z), (row_x, -half, BAR_TOP_Z), **kw)
+
+
 class Instrument:
     """Where the keys are, as a list of mallet-tip positions (base frame, m), lowest key first.
 

@@ -10,6 +10,7 @@ import time
 
 import rclpy
 from ament_index_python import get_package_share_directory
+from geometry_msgs.msg import Point
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import ColorRGBA, Int32
@@ -50,8 +51,13 @@ class XylophoneRobot(Node):
             bpm = file_bpm or 90.0
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
         overtravel = self.declare_parameter('overtravel', -1.0).value  # m, -1 = default
-        inst = xl.Instrument.from_hardware() if self.declare_parameter(
-            'calibrated', False).value else xl.Instrument()
+        row_x = self.declare_parameter('row_x', -1.0).value  # sim: metres out from the base
+        tool_text = self.declare_parameter('tool', '').value  # sim: 'x,y,z' of the mallet tip
+        if self.declare_parameter('calibrated', False).value:
+            inst = xl.Instrument.from_hardware()
+        else:
+            inst = xl.sim_instrument(row_x, [float(v) for v in tool_text.split(',')]
+                                     if tool_text else None)
         if overtravel >= 0:
             inst.overtravel = overtravel
         self.head = self.declare_parameter('mallet_head', xl.MALLET_HEAD).value
@@ -122,7 +128,7 @@ class XylophoneRobot(Node):
         msg.name = self.perf.arm.names
         msg.position = [float(v) for v in q]
         self.joint_pub.publish(msg)
-        self._publish_markers(self.perf.arm.fk(q)[:3, 3])
+        self._publish_markers(self.perf.arm.fk(q))
 
     def _marker(self, mid, ns, mtype, xyz, scale, rgb, a=1.0, yaw=0.0):
         m = Marker()
@@ -134,7 +140,8 @@ class XylophoneRobot(Node):
         m.color = _rgba(rgb, a)
         return m
 
-    def _publish_markers(self, tip):
+    def _publish_markers(self, T):
+        tip = T[:3, 3]
         arr, now = MarkerArray(), time.monotonic()
         inst = self.inst
         ux, uy = math.cos(inst.yaw), math.sin(inst.yaw)  # along a bar's long axis
@@ -153,6 +160,15 @@ class XylophoneRobot(Node):
                              (0, 0, 0.008), (1, 1, 1))
             t.text = xl.note_name(n)
             arr.markers.append(t)
+        # the mallet: wrist -> along the J6 axis to the holder -> out to the tip
+        tool = self.perf.inst.tool
+        wrist = tip - T[:3, :3] @ tool
+        holder = wrist + T[:3, :3] @ (0.0, 0.0, tool[2])
+        shaft = self._marker(0, 'mallet', Marker.LINE_STRIP, (0, 0, 0), (0.008, 0, 0),
+                             (0.9, 0.5, 0.1))
+        shaft.points = [Point(x=float(p[0]), y=float(p[1]), z=float(p[2]))
+                        for p in (wrist, holder, tip)]
+        arr.markers.append(shaft)
         arr.markers.append(self._marker(0, 'tip', Marker.SPHERE, tip, (self.head,) * 3,
                                         (0.1, 0.9, 0.3), 0.8))
         above = (inst.first + inst.last) / 2 + (0, 0, 0.12)

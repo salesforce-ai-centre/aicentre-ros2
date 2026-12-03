@@ -391,3 +391,11 @@ def test_hammer_reach_depends_on_how_far_out_the_row_is():
     # whatever is playable is an unbroken run containing the middle key
     idx = [xl.BARS.index(n) for n in far.playable]
     assert idx == list(range(idx[0], idx[-1] + 1)) and idx[0] <= 7 <= idx[-1]
+
+
+def test_sim_instrument_places_the_row_and_the_tool():
+    inst = xl.sim_instrument(0.16, [0.09, 0.0, 0.03])
+    assert inst.tool.tolist() == [0.09, 0.0, 0.03]
+    assert inst.pos(xl.BARS[7])[0] == pytest.approx(0.16) and inst.yaw == pytest.approx(0.0)
+    plain = xl.sim_instrument()
+    assert plain.pos(xl.BARS[7])[0] == pytest.approx(xl.ROW_X) and plain.tool[2] == 0.05
