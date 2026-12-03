@@ -58,11 +58,14 @@ class RealBridge(Node):
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
         kin = Arm(urdf)
         self.names = kin.names
-        self.filter = SafetyFilter(kin.lower, kin.upper, max_vel, margin)
+        # J6 (the wrist spin) can be given a higher cap, e.g. for the xylophone's hammer strike
+        j6_vel = p('j6_max_joint_vel', 0.0).value
+        caps = [max_vel] * 5 + [j6_vel if j6_vel > 0 else max_vel]
+        self.filter = SafetyFilter(kin.lower, kin.upper, caps, margin)
         self.arm = FakeArm() if dry_run else RealArm(port, baud)
         self.get_logger().info(
             f"{'DRY RUN (fake arm)' if dry_run else f'real arm on {port}'}, "
-            f'max {max_vel} rad/s, send {self.rate} Hz, speed {self.speed}')
+            f'max {max_vel} rad/s (J6 {caps[5]}), send {self.rate} Hz, speed {self.speed}')
 
         self.target, self.last_cmd = None, None
         self.estopped, self.warned, self.faults = False, 0.0, 0

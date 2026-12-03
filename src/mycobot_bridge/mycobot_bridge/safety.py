@@ -13,7 +13,8 @@ class SafetyFilter:
     def __init__(self, lower, upper, max_vel, margin=0.05):
         self.lower = np.asarray(lower, float) + margin
         self.upper = np.asarray(upper, float) - margin
-        self.max_vel = float(max_vel)
+        # a single cap for every joint, or one per joint (rad/s)
+        self.max_vel = np.broadcast_to(np.asarray(max_vel, float), self.lower.shape).copy()
         self.pos = None
         self.stopped = False
 
@@ -41,10 +42,9 @@ class SafetyFilter:
         if self.stopped:
             return self.pos.copy()
         delta = self.clamp(target) - self.pos
-        reach = np.max(np.abs(delta))
-        limit = self.max_vel * dt
-        if reach > limit:
-            delta *= limit / reach  # shrink uniformly so the path stays straight
+        over = np.max(np.abs(delta) / (self.max_vel * dt))  # worst joint's size vs its cap
+        if over > 1.0:
+            delta = delta / over  # shrink uniformly so the path stays straight
         self.pos = self.pos + delta
         return self.pos.copy()
 

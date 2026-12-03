@@ -385,3 +385,18 @@ def test_link_stats_counts_steps_slower_than_the_arm_can_move():
     assert '50% of moving steps slower' in st.summary()
     st.tick(0.2)
     assert 'moving steps' not in st.summary()
+
+
+def test_a_faster_cap_for_one_joint_lets_it_move_quicker_without_speeding_the_others():
+    caps = [0.5] * 5 + [2.0]
+    f = SafetyFilter([-3.0] * 6, [3.0] * 6, caps, margin=0.0)
+    f.sync(np.zeros(6))
+    step = f.step([0.0, 0.0, 0.0, 0.0, 0.0, 1.0], 0.1)          # only J6 moves
+    assert step[5] == pytest.approx(0.2)                        # 2.0 rad/s * 0.1 s
+    g = SafetyFilter([-3.0] * 6, [3.0] * 6, caps, margin=0.0)
+    g.sync(np.zeros(6))
+    both = g.step([1.0, 0.0, 0.0, 0.0, 0.0, 1.0], 0.1)          # J1 is the limiting joint
+    assert both[0] == pytest.approx(0.05) and both[5] == pytest.approx(0.05)
+    h = SafetyFilter([-3.0] * 6, [3.0] * 6, 0.5, margin=0.0)    # a single cap still works
+    h.sync(np.zeros(6))
+    assert h.step([1.0] * 6, 0.1) == pytest.approx([0.05] * 6)

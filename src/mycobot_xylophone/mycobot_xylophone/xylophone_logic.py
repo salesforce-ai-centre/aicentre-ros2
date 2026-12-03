@@ -346,6 +346,7 @@ class Performer:
         self.keys, self.events, self.times, self.via = [], [], [], {}
         self._via, self._arcs = {}, {}
         self.settle = self.travel_lift = 0.0
+        self.linear_dips = False
         self.t_down, self.t_up = T_DOWN, T_UP
 
     def _set_axis(self, urdf_path, axis):
@@ -487,8 +488,9 @@ class Performer:
                     self._via[len(keys) - 1] = arc
                 if self.settle:  # hold still over the key before dropping
                     keys.append((t - self.t_down, self.hover[n], False, False))
-                keys.append((t, self.strike[n], False, False))
-                keys.append((t + self.t_up, self.hover[n], False, False))
+                lin = self.linear_dips  # constant speed: arrives at full speed, no easing out
+                keys.append((t, self.strike[n], False, lin))
+                keys.append((t + self.t_up, self.hover[n], False, lin))
                 if self.settle:  # and again after lifting, before moving sideways
                     keys.append((t + self.t_up + self.settle, self.hover[n], False, False))
                 prev_n = n
@@ -529,6 +531,8 @@ class Performer:
         Over short distances the mallet just travels at hover height. Over long ones it rises
         up to `travel_lift` metres more, so a late lift or a shortcut still clears the keys.
         """
+        if self.style == 'hammer':  # the arc poses are for a vertical mallet, not this posture
+            return []
         key = (a, b, self.travel_lift, self.hover_clear)
         if key not in self._arcs:
             pa, pb = self.inst.pos(a), self.inst.pos(b)
@@ -546,7 +550,8 @@ class Performer:
         return self._arcs[key]
 
     def schedule(self, notes, bpm, max_joint_vel=4.0, auto_tempo=True, count_in=1.5,
-                 t_down=T_DOWN, t_up=T_UP, glide=False, settle=0.0, travel_lift=0.0):
+                 t_down=T_DOWN, t_up=T_UP, glide=False, settle=0.0, travel_lift=0.0,
+                 linear_dips=False):
         """Plan the performance. Returns (tempo_scale, warnings).
 
         `t_down` and `t_up` are how long (s) the mallet takes to drop onto a key and lift off it.
@@ -556,6 +561,7 @@ class Performer:
         """
         self.t_down, self.t_up = t_down, t_up
         self.settle, self.travel_lift = float(settle), float(travel_lift)
+        self.linear_dips = bool(linear_dips)
         spb, scale, warns = 60.0 / bpm, 1.0, []
         while True:
             keys, events, bad = self._build(notes, spb, count_in, scale, max_joint_vel, glide)
@@ -572,11 +578,12 @@ class Performer:
         played = {e[1] for e in events}
         if played and not glide:
             dip = np.degrees(max(np.max(np.abs(self.hover[n] - self.strike[n])) for n in played))
-            need = dip * PEAK / self.t_down
+            peak = 1.0 if self.linear_dips else PEAK     # constant speed vs an easing move
+            need = dip * peak / self.t_down
             if need > 90:
                 warns.append(f'each strike turns a joint {dip:.0f} deg in {self.t_down:.2f} s, '
                              f'about {need:.0f} deg/s; the arm tops out near 97, so use '
-                             f'strike_down of {dip * PEAK / 90:.2f} s or more')
+                             f'strike_down of {dip * peak / 90:.2f} s or more')
         self.keys, self.events, self.via = keys, events, dict(self._via)
         self.times = [k[0] for k in keys]
         return scale, warns

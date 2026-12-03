@@ -41,6 +41,8 @@ def generate_launch_description():
             DeclareLaunchArgument('strike_down', default_value='0.08'),
             DeclareLaunchArgument('strike_up', default_value='0.10'),
             DeclareLaunchArgument('settle', default_value='0.0'),
+            DeclareLaunchArgument('strike_profile', default_value='smooth',
+                                  description='smooth | linear (constant speed, quickest)'),
             DeclareLaunchArgument('audio', default_value='true')]
     return LaunchDescription(args + [
         Node(package='robot_state_publisher', executable='robot_state_publisher',
@@ -69,6 +71,8 @@ def generate_launch_description():
                                                         value_type=float),
                           'strike_up': ParameterValue(LaunchConfiguration('strike_up'),
                                                       value_type=float),
+                          'strike_profile': ParameterValue(LaunchConfiguration('strike_profile'),
+                                                           value_type=str),
                           'settle': ParameterValue(LaunchConfiguration('settle'),
                                                    value_type=float),
                           'track': ParameterValue(LaunchConfiguration('track'),

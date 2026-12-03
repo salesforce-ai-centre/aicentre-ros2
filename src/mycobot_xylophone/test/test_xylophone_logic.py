@@ -399,3 +399,27 @@ def test_sim_instrument_places_the_row_and_the_tool():
     assert inst.pos(xl.BARS[7])[0] == pytest.approx(0.16) and inst.yaw == pytest.approx(0.0)
     plain = xl.sim_instrument()
     assert plain.pos(xl.BARS[7])[0] == pytest.approx(xl.ROW_X) and plain.tool[2] == 0.05
+
+
+def test_constant_speed_strikes_arrive_at_full_speed_and_need_less_time(hammer):
+    n = hammer.playable[4]
+    notes = [(0.0, n, 1.0), (4.0, hammer.playable[5], 1.0)]
+    down = 0.4                                   # 34 deg in 0.4 s = 84 deg/s: within the arm
+    hammer.schedule(notes, 30, max_joint_vel=0.5, t_down=down, t_up=0.45, linear_dips=True)
+    t = hammer.events[0][0]
+    qh, qs = hammer.hover[n], hammer.strike[n]
+    quarter = hammer.q_at(t - down * 0.75)       # a quarter of the way down
+    assert (quarter[5] - qh[5]) / (qs[5] - qh[5]) == pytest.approx(0.25, abs=0.02)
+    _, fits = hammer.schedule(notes, 30, max_joint_vel=0.5, t_down=down, t_up=0.45,
+                              linear_dips=True)
+    assert not any('strike_down' in w for w in fits)
+    _, easing = hammer.schedule(notes, 30, max_joint_vel=0.5, t_down=down, t_up=0.45)
+    eased = hammer.q_at(t - down * 0.75)
+    assert (eased[5] - qh[5]) / (qs[5] - qh[5]) < 0.2     # smoothstep is slower at the start
+    assert any('strike_down' in w for w in easing)        # and needs 1.5x the speed overall
+
+
+def test_hammer_does_not_add_arcs_meant_for_a_vertical_mallet(hammer):
+    far = [(0.0, hammer.playable[0], 1.0), (8.0, hammer.playable[-1], 1.0)]
+    hammer.schedule(far, 30, max_joint_vel=0.5, travel_lift=0.02)
+    assert hammer.via == {}
