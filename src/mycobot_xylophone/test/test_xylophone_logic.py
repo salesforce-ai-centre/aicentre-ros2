@@ -296,3 +296,98 @@ def test_peak_speed_not_just_average_stays_within_the_limit(perf):
     speeds = [np.max(np.abs(b - a)) / dt for a, b, skip in zip(qs, qs[1:], in_strike)
               if not skip]
     assert max(speeds) <= 0.5 * 1.02
+
+
+SIDEWAYS = (0.09, 0.0, 0.03)  # a mallet sticking out 9 cm sideways from the J6 axis
+
+
+@pytest.fixture(scope='module')
+def hammer():
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    half = 7 * xl.PITCH  # a row 16 cm out: the hammer posture reaches most keys that close in
+    inst = xl.Instrument([0.16, half, 0.045], [0.16, -half, 0.045], tool=SIDEWAYS)
+    return xl.Performer(URDF, inst, hover=0.015, style='hammer')
+
+
+def test_hammer_turns_only_j6_between_hover_and_strike(hammer):
+    assert len(hammer.playable) >= 11
+    for n in hammer.playable:
+        qh, qs = hammer.hover[n], hammer.strike[n]
+        assert np.allclose(np.delete(qh, 5), np.delete(qs, 5))        # J1-J5 do not move
+        assert abs(qh[5] - qs[5]) == pytest.approx(np.radians(hammer.swing_deg[n]))
+
+
+def test_hammer_strike_lands_on_the_key_with_the_mallet_hanging_straight_down(hammer):
+    n = hammer.playable[len(hammer.playable) // 2]
+    T = hammer.arm.fk(hammer.strike[n])
+    assert T[:3, 3] == pytest.approx(hammer.inst.pos(n) - (0, 0, hammer.inst.overtravel),
+                                     abs=2e-3)
+    flange = hammer.arm_flange.fk(hammer.strike[n])
+    assert abs(flange[2, 2]) < 0.05                       # J6 axis horizontal
+    along_row = hammer.axis @ flange[:3, 2]
+    assert abs(along_row) > 0.99                          # ... and along the row
+    pivot_to_tip = T[:3, 3] - (flange[:3, 3] + SIDEWAYS[2] * flange[:3, 2])
+    assert pivot_to_tip / np.linalg.norm(pivot_to_tip) == pytest.approx([0, 0, -1], abs=0.05)
+
+
+def test_hammer_hover_lifts_the_tip_by_the_hover_height_along_an_arc(hammer):
+    n = hammer.playable[len(hammer.playable) // 2]
+    lift = hammer.arm.fk(hammer.hover[n])[2, 3] - hammer.arm.fk(hammer.strike[n])[2, 3]
+    assert lift == pytest.approx(0.015, abs=1.5e-3)
+    slide = np.linalg.norm(hammer.arm.fk(hammer.hover[n])[:2, 3]
+                           - hammer.arm.fk(hammer.strike[n])[:2, 3])
+    assert 0.03 < slide < 0.07                            # the arc, not a straight lift
+
+
+def test_swing_direction_chooses_outward_or_inward_cocking():
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    out = xl.Performer(URDF, xl.Instrument(tool=SIDEWAYS), style='hammer', swing_dir=1)
+    inn = xl.Performer(URDF, xl.Instrument(tool=SIDEWAYS), style='hammer', swing_dir=-1)
+    n = xl.BARS[7]
+    r_out = np.linalg.norm(out.arm.fk(out.hover[n])[:2, 3])
+    r_in = np.linalg.norm(inn.arm.fk(inn.hover[n])[:2, 3])
+    assert r_out > r_in
+
+
+def test_hammer_needs_a_mallet_that_sticks_out_sideways():
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    with pytest.raises(ValueError):
+        xl.Performer(URDF, xl.Instrument(tool=(0.0, 0.0, 0.09)), style='hammer')
+
+
+def test_songs_are_fitted_to_the_playable_keys_only():
+    bars = xl.BARS[1:-1]
+    notes, warns = xl.fit_to_range(xl.builtin_song('scale'), bars=bars)
+    assert set(n for _, n, _ in notes) <= set(bars)
+    assert set(n for _, n, _ in notes) == set(bars) or warns
+
+
+def test_a_hole_in_the_middle_of_the_keys_moves_the_note_to_its_neighbour():
+    bars = [n for n in xl.BARS if n != xl.BARS[7]]
+    notes, warns = xl.fit_to_range([(0, xl.BARS[7], 1.0)], bars=bars)
+    assert notes[0][1] in (xl.BARS[6], xl.BARS[8]) and any('nearest playable' in w for w in warns)
+
+
+def test_a_strike_faster_than_the_arm_can_turn_is_flagged(hammer):
+    n = hammer.playable[3]
+    notes = [(0.0, n, 1.0), (4.0, hammer.playable[4], 1.0)]
+    _, quick = hammer.schedule(notes, 30, max_joint_vel=0.5, t_down=0.1, t_up=0.2)
+    assert any('strike_down' in w for w in quick)
+    _, slow = hammer.schedule(notes, 30, max_joint_vel=0.5, t_down=0.6, t_up=0.6)
+    assert not any('strike_down' in w for w in slow)
+
+
+def test_hammer_reach_depends_on_how_far_out_the_row_is():
+    if not os.path.exists(URDF):
+        pytest.skip('URDF not found')
+    half = 7 * xl.PITCH
+    near = xl.Performer(URDF, xl.Instrument([0.16, half, 0.045], [0.16, -half, 0.045],
+                                            tool=SIDEWAYS), style='hammer')
+    far = xl.Performer(URDF, xl.Instrument(tool=SIDEWAYS), style='hammer')   # 24 cm out
+    assert len(near.playable) > len(far.playable) >= 5
+    # whatever is playable is an unbroken run containing the middle key
+    idx = [xl.BARS.index(n) for n in far.playable]
+    assert idx == list(range(idx[0], idx[-1] + 1)) and idx[0] <= 7 <= idx[-1]

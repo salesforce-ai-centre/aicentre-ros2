@@ -232,28 +232,36 @@ def load_midi(path, track=None):
     return read_midi(path, track)[0]
 
 
-def _fit(notes):
-    """Octave-shift as a block, fold strays, lower sharps. Returns (notes, folded, sharps)."""
+def _fit(notes, bars=None):
+    """Octave-shift as a block, fold strays, lower sharps. Returns (notes, folded, sharps, moved).
+
+    `bars` are the keys that can be played (default: all); a note landing on a missing key is
+    moved to the nearest playable one (`moved` counts those).
+    """
+    bars = BARS if bars is None else bars
+    lo, hi = min(bars), max(bars)
     best = min(range(-5, 6), key=lambda k: (
-        sum(not LOWEST <= n + 12 * k <= HIGHEST for _, n, _ in notes), abs(k)))
-    out, folded, sharps = [], 0, 0
+        sum(not lo <= n + 12 * k <= hi for _, n, _ in notes), abs(k)))
+    out, folded, sharps, moved = [], 0, 0, 0
     for b, n, d in notes:
         n += 12 * best
-        while n < LOWEST:
+        while n < lo:
             n, folded = n + 12, folded + 1
-        while n > HIGHEST:
+        while n > hi:
             n, folded = n - 12, folded + 1
         if n % 12 not in NATURALS:
             n, sharps = n - 1, sharps + 1
+        if n not in bars:
+            n, moved = min(bars, key=lambda m: (abs(m - n), m)), moved + 1
         out.append((b, n, d))
-    return out, folded, sharps
+    return out, folded, sharps, moved
 
 
-def fit_to_range(notes, transpose=0, auto_key=False):
+def fit_to_range(notes, transpose=0, auto_key=False, bars=None):
     """Shift/fold notes onto the bars. Returns (notes, warnings).
 
     With `auto_key`, the semitone shift (-6..+5) needing the fewest sharps/flats is used;
-    otherwise `transpose` semitones are applied as given.
+    otherwise `transpose` semitones are applied as given. `bars` limits the keys used.
     """
     warns = []
     notes = [(b, n + transpose, d) for b, n, d in notes]
@@ -261,15 +269,18 @@ def fit_to_range(notes, transpose=0, auto_key=False):
         return notes, warns
     if auto_key:
         shift = min(range(-6, 6), key=lambda s: (
-            lambda r: (3 * r[2] + r[1], abs(s)))(_fit([(b, n + s, d) for b, n, d in notes])))
+            lambda r: (3 * r[2] + r[1] + r[3], abs(s)))(
+                _fit([(b, n + s, d) for b, n, d in notes], bars)))
         if shift:
             notes = [(b, n + shift, d) for b, n, d in notes]
             warns.append(f'auto-key: transposed {shift:+d} semitones to avoid sharps')
-    out, folded, sharps = _fit(notes)
+    out, folded, sharps, moved = _fit(notes, bars)
     if folded:
         warns.append(f'{folded} notes octave-folded into range')
     if sharps:
         warns.append(f'{sharps} sharp/flat notes lowered to naturals')
+    if moved:
+        warns.append(f'{moved} notes moved to the nearest playable key')
     return out, warns
 
 
@@ -281,8 +292,11 @@ def _smooth(x):
 class Performer:
     """Builds a timed joint trajectory (keyframes) that strikes a note list."""
 
-    def __init__(self, urdf_path, instrument=None, hover=HOVER_CLEAR, bow=True):
+    def __init__(self, urdf_path, instrument=None, hover=HOVER_CLEAR, bow=True,
+                 style='drop', swing_dir=1):
         self.inst = instrument or Instrument()
+        self.style = style  # 'drop': lower the whole arm; 'hammer': swing the mallet from J6
+        self.swing_dir = 1 if swing_dir >= 0 else -1  # hammer: cock it outward (+) or inward
         self.hover_clear = float(hover)  # how far above the key tops the mallet travels (m)
         self.arm = Arm(urdf_path, tuple(self.inst.tool))
         seed = np.array([0.0, -0.8, -1.8, 1.0, 1.57, 0.0])
@@ -290,6 +304,10 @@ class Performer:
         mid = len(BARS) // 2
         order = [mid] + [j for k in range(1, len(BARS)) for j in (mid - k, mid + k)
                          if 0 <= j < len(BARS)]
+        self.swing_deg, self.axis = {}, None
+        if style == 'hammer':
+            self.hover, self.strike = self._best_hammer_run(urdf_path, mid)
+            order = []
         for i in order:
             n = BARS[i]
             nb = [m for m in self.hover if abs(BARS.index(m) - i) == 1]
@@ -300,6 +318,9 @@ class Performer:
             if not (ok1 and ok2):
                 raise RuntimeError(f'bar {note_name(n)} unreachable')
             self.hover[n], self.strike[n] = qh, qs
+        self.playable = [n for n in BARS if n in self.hover]
+        if BARS[mid] not in self.hover:
+            raise RuntimeError('the middle key is out of reach')
         self.home = self.hover[BARS[mid]]
         # Finale: stand the arm straight up, then sweep down and across like an arm taking a
         # bow (base swings round while shoulder and elbow fold), and back up. j5 and j6 stay
@@ -316,6 +337,118 @@ class Performer:
         self._via, self._arcs = {}, {}
         self.settle = self.travel_lift = 0.0
         self.t_down, self.t_up = T_DOWN, T_UP
+
+    def _set_axis(self, urdf_path, axis):
+        """Use `axis` (horizontal, along the row) as the J6 direction; builds the two solvers."""
+        self.axis = axis
+        # arm_flange solves for the wrist's position; arm_axis polishes for the mallet tip
+        self.arm_flange = Arm(urdf_path, (0.0, 0.0, 0.0), tool_dir=axis)
+        self.arm_axis = Arm(urdf_path, tuple(self.inst.tool), tool_dir=axis)
+
+    def _hammer_run(self, mid):
+        """Poses for the middle key and the unbroken run of keys either side of it that the
+        arm can reach, each solved from its neighbour so the arm stays on one posture."""
+        seed = np.array([0.0, -0.8, -1.8, 1.0, 1.57, 0.0])
+        first = self._hammer_pose(BARS[mid], seed, neighbour=False)
+        if first is None:
+            return {}, {}
+        hover, strike = {BARS[mid]: first[0]}, {BARS[mid]: first[1]}
+        for step in (1, -1):
+            i = mid + step
+            while 0 <= i < len(BARS):
+                poses = self._hammer_pose(BARS[i], hover[BARS[i - step]], neighbour=True)
+                if poses is None:
+                    break
+                hover[BARS[i]], strike[BARS[i]] = poses
+                i += step
+        return hover, strike
+
+    def _best_hammer_run(self, urdf_path, mid):
+        """Try the J6 axis pointing each way along the row; keep whichever reaches more keys."""
+        tx, ty, _ = self.inst.tool
+        if np.hypot(tx, ty) < 0.03:
+            raise ValueError('hammer style needs the mallet to stick out at least 3 cm sideways '
+                             'from the J6 axis (calibrate the tool offset first)')
+        row = self.inst.last - self.inst.first
+        row[2] = 0.0
+        row /= np.linalg.norm(row)
+        best = None
+        for sign in (1, -1):
+            self._set_axis(urdf_path, sign * row)
+            self.swing_deg = {}
+            hover, strike = self._hammer_run(mid)
+            if best is None or len(hover) > len(best[0]):
+                best = (hover, strike, sign * row, dict(self.swing_deg))
+        if not best[0]:
+            raise RuntimeError('the middle key cannot be reached with J6 turned sideways')
+        hover, strike, axis, self.swing_deg = best
+        self._set_axis(urdf_path, axis)
+        return hover, strike
+
+    def _flange_solution(self, flange, seed_q, neighbour):
+        """Joints putting the wrist at `flange` with its axis along the row, on a sensible branch.
+
+        Next to a solved key the solution must stay close to that key's pose, otherwise a
+        neighbouring key could land on a different arm posture (e.g. reaching back over the
+        shoulder). For the first key, the least extreme of several solutions is taken.
+        """
+        if neighbour:
+            q, ok = self.arm_flange._solve(flange, np.array(seed_q, float), 150)
+            if not ok:
+                q, ok = self.arm_flange.ik(flange, seed_q, tries=60)
+                ok = ok and np.max(np.abs(q[:5] - seed_q[:5])) < 1.2
+            return q if ok else None
+        rng = np.random.default_rng(7)
+        found = []
+        for _ in range(60):
+            q, ok = self.arm_flange._solve(
+                flange, rng.uniform(self.arm.lower, self.arm.upper) * 0.7, 150)
+            if ok:
+                found.append(q)
+        return min(found, key=lambda q: np.max(np.abs(q[:5]))) if found else None
+
+    def _hammer_pose(self, n, seed_q, neighbour=True):
+        """(hover, strike) poses for key `n`, or None if the arm cannot get there.
+
+        At the strike the J6 axis is horizontal along the row and the mallet hangs straight
+        down from it. Hovering is the same arm pose with J6 turned back, so the tip swings up
+        along an arc by `hover_clear`.
+        """
+        tx, ty, tz = self.inst.tool
+        r = float(np.hypot(tx, ty))
+        x, y, z = self.inst.pos(n)
+        tip = np.array([x, y, z - self.inst.overtravel])
+        pivot = tip + (0.0, 0.0, r)                    # on the J6 axis, straight above the tip
+        q = self._flange_solution(pivot - tz * self.axis, seed_q, neighbour)
+        if q is None:
+            return None
+        base = q.copy()
+        base[5] = 0.0
+        down = self.arm_flange.fk(base)[:3, :3].T @ np.array([0.0, 0.0, -1.0])
+        th = np.arctan2(down[1], down[0]) - np.arctan2(ty, tx)
+        lo, hi = self.arm.lower[5], self.arm.upper[5]
+        cands = [th + 2 * np.pi * k for k in (-1, 0, 1) if lo <= th + 2 * np.pi * k <= hi]
+        if not cands:
+            return None
+        q[5] = min(cands, key=lambda a: abs(a - seed_q[5]))
+        q, ok = self.arm_axis._solve(tip, q, 60)       # polish so the tip is on the key
+        if not ok or not lo <= q[5] <= hi:
+            return None
+        th, qs = q[5], q
+        delta = float(np.arccos(max(-1.0, 1.0 - self.hover_clear / r)))
+        best = None
+        for sign in (1, -1):
+            if not lo <= th + sign * delta <= hi:
+                continue
+            qh = qs.copy()
+            qh[5] = th + sign * delta
+            outward = np.linalg.norm(self.arm.fk(qh)[:2, 3]) - np.linalg.norm(tip[:2])
+            if best is None or self.swing_dir * outward > self.swing_dir * best[1]:
+                best = (qh, outward)
+        if best is None:
+            return None
+        self.swing_deg[n] = float(np.degrees(delta))
+        return best[0], qs
 
     def _build(self, notes, spb, count_in, scale, max_vel, glide=False):
         """Keyframes (t, q) and strike events; returns violations of joint speed."""
@@ -426,6 +559,14 @@ class Performer:
             scale *= 1.1
         if scale > 1.0:
             warns.append(f'tempo slowed x{scale:.2f} to respect joint speed limit')
+        played = {e[1] for e in events}
+        if played and not glide:
+            dip = np.degrees(max(np.max(np.abs(self.hover[n] - self.strike[n])) for n in played))
+            need = dip * PEAK / self.t_down
+            if need > 90:
+                warns.append(f'each strike turns a joint {dip:.0f} deg in {self.t_down:.2f} s, '
+                             f'about {need:.0f} deg/s; the arm tops out near 97, so use '
+                             f'strike_down of {dip * PEAK / 90:.2f} s or more')
         self.keys, self.events, self.via = keys, events, dict(self._via)
         self.times = [k[0] for k in keys]
         return scale, warns

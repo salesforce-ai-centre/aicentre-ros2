@@ -48,8 +48,6 @@ class XylophoneRobot(Node):
             notes = xl.builtin_song(song)
         if bpm <= 0:
             bpm = file_bpm or 90.0
-        # an explicit transpose means the user is choosing the key themselves
-        notes, warns = xl.fit_to_range(notes, transpose, auto_key and not transpose)
         urdf = os.path.join(get_package_share_directory('mycobot_description'), URDF)
         overtravel = self.declare_parameter('overtravel', -1.0).value  # m, -1 = default
         inst = xl.Instrument.from_hardware() if self.declare_parameter(
@@ -67,8 +65,26 @@ class XylophoneRobot(Node):
             inst = inst.raised(air)
         hover = max(self.declare_parameter('hover', xl.HOVER_CLEAR).value, 0.005)  # m above keys
         self.lead = self.declare_parameter('lead', 0.0).value  # s: send commands this much early
-        self.perf = xl.Performer(urdf, inst, hover=hover,
+        style = self.declare_parameter('strike_style', 'drop').value  # drop | hammer
+        swing = self.declare_parameter('swing_dir', 1).value  # hammer: cock outward (+1) / in
+        self.perf = xl.Performer(urdf, inst, hover=hover, style=style, swing_dir=swing,
                                  bow=self.declare_parameter('bow', True).value)
+        playable = self.perf.playable
+        warns = []
+        if len(playable) < len(xl.BARS):
+            missing = [xl.note_name(n) for n in xl.BARS if n not in playable]
+            warns.append(f'{style} style cannot reach {", ".join(missing)}; playing '
+                         f'{len(playable)} of {len(xl.BARS)} keys')
+        if song in xl.GLIDES:  # sweeps are written over every key; keep the playable ones
+            notes = [x for x in notes if x[1] in playable]
+        else:
+            # an explicit transpose means the user is choosing the key themselves
+            notes, fit_warns = xl.fit_to_range(notes, transpose, auto_key and not transpose,
+                                               bars=playable)
+            warns += fit_warns
+        if style == 'hammer' and self.perf.swing_deg:
+            warns.append('hammer swing: J6 turns {:.0f} deg to lift the mallet {:.0f} mm'.format(
+                max(self.perf.swing_deg.values()), hover * 1000))
         down = self.declare_parameter('strike_down', xl.T_DOWN).value  # s to drop onto a key
         up = self.declare_parameter('strike_up', xl.T_UP).value        # s to lift off it
         settle = self.declare_parameter('settle', 0.0).value  # s to hold at hover around a strike
@@ -130,7 +146,8 @@ class XylophoneRobot(Node):
             L = xl.bar_length(n)
             arr.markers.append(self._marker(
                 i, 'bars', Marker.CUBE, (x, y, z - 0.003),
-                (L, xl.KEY_WIDTH, 0.006), rgb, yaw=inst.yaw))
+                (L, xl.KEY_WIDTH, 0.006), rgb,
+                0.3 if n not in self.perf.playable else 1.0, yaw=inst.yaw))
             t = self._marker(i, 'labels', Marker.TEXT_VIEW_FACING,
                              (x - ux * (L / 2 + 0.012), y - uy * (L / 2 + 0.012), z),
                              (0, 0, 0.008), (1, 1, 1))
