@@ -1,4 +1,5 @@
 import os
+import shutil
 
 from ament_index_python import get_package_share_directory
 from launch_ros.actions import Node
@@ -6,14 +7,33 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import Command, LaunchConfiguration
+from launch.conditions import IfCondition
+from launch.substitutions import Command, LaunchConfiguration, PythonExpression
+
+
+def _robot_description(model):
+    """The arm model for robot_state_publisher. Uses xacro when it is installed; otherwise reads
+    the file as it is (its one xacro line is an unused property), so a robot without xacro
+    still works."""
+    if shutil.which('xacro'):
+        return ParameterValue(Command(['xacro ', model]), value_type=str)
+    with open(model) as f:
+        return f.read()
+
+
+def _viewer_on():
+    """RViz, the model publisher and the audio are for the Mac; a real arm run has none."""
+    return PythonExpression(["'", LaunchConfiguration('real_arm'), "' != 'true'"])
 
 
 def generate_launch_description():
     model = os.path.join(get_package_share_directory('mycobot_description'),
                          'urdf/mycobot_320_pi_2022/mycobot_320_pi_2022.urdf')
     rviz = os.path.join(get_package_share_directory('mycobot_xylophone'), 'config/xylophone.rviz')
-    args = [DeclareLaunchArgument('song', default_value='twinkle',
+    args = [DeclareLaunchArgument('real_arm', default_value='false',
+                                  description='true on the robot: send commands to arm/command '
+                                              'and start no RViz or model publisher'),
+            DeclareLaunchArgument('song', default_value='twinkle',
                                   description='twinkle | ode_to_joy | mary_lamb | sweep_up | sweep_down | sweep_both | path/to.mid'),
             DeclareLaunchArgument('bpm', default_value='0.0',
                                   description="0 = the song's own tempo (90 for built-ins)"),
@@ -46,9 +66,12 @@ def generate_launch_description():
             DeclareLaunchArgument('audio', default_value='true')]
     return LaunchDescription(args + [
         Node(package='robot_state_publisher', executable='robot_state_publisher',
-             parameters=[{'robot_description': ParameterValue(
-                 Command(['xacro ', model]), value_type=str)}]),
+             condition=IfCondition(_viewer_on()),
+             parameters=[{'robot_description': _robot_description(model)}]),
         Node(package='mycobot_xylophone', executable='xylophone_robot', output='screen',
+             remappings=[('joint_states', PythonExpression(
+                 ["'arm/command' if '", LaunchConfiguration('real_arm'),
+                  "' == 'true' else 'joint_states'"]))],
              parameters=[{'song': LaunchConfiguration('song'),
                           'bpm': ParameterValue(LaunchConfiguration('bpm'), value_type=float),
                           'transpose': ParameterValue(LaunchConfiguration('transpose'),
@@ -78,7 +101,9 @@ def generate_launch_description():
                           'track': ParameterValue(LaunchConfiguration('track'),
                                                   value_type=int)}]),
         Node(package='mycobot_xylophone', executable='xylophone_audio', output='screen',
+             condition=IfCondition(_viewer_on()),
              parameters=[{'enabled': ParameterValue(LaunchConfiguration('audio'),
                                                     value_type=bool)}]),
-        Node(package='rviz2', executable='rviz2', arguments=['-d', rviz]),
+        Node(package='rviz2', executable='rviz2', arguments=['-d', rviz],
+             condition=IfCondition(_viewer_on())),
     ])
